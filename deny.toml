@@ -17,15 +17,28 @@ ignore = [
     # crypto-bigint 0.5.5: timing variability in operations meant to be
     # constant-time. The fix is in 0.7.6 (we use 0.7.10 directly); the 0.5
     # series has no fixed release. 0.5 comes only through elliptic-curve 0.13
-    # (p256 / p384 0.13), which the latest age (0.12.1, for its SSH and tagged
-    # recipients, which QRSend does not use) and str0m (0.24.1, through dimpl
-    # 0.7: the CLI's DTLS handshake) still depend on. Remove once they move to
-    # elliptic-curve 0.14.
-    { id = "RUSTSEC-2026-0387", reason = "0.5.x has no fixed release; only through age 0.12.1 and str0m 0.24.1 (elliptic-curve 0.13)" },
+    # (p256 0.13), which the latest age (0.12.1, for its SSH and tagged
+    # recipients, which QRSend does not use) still depends on (str0m left it
+    # in 0.25). Remove once age moves to elliptic-curve 0.14.
+    { id = "RUSTSEC-2026-0387", reason = "0.5.x has no fixed release; only through age 0.12.1 (elliptic-curve 0.13)" },
+    # curve25519-dalek: wrong results from the AVX-512 backend. 5.x is fixed
+    # (5.1.0, used by ed25519-dalek 3 / x25519-dalek 3). 4.1.3 has no fixed
+    # release and comes only through age 0.12.1's x25519-dalek 2, which does
+    # X25519 only (x-only Montgomery multiplication: not affected, says the
+    # advisory). In 4.x the AVX-512 backend exists only in nightly builds;
+    # everything we build or publish uses stable Rust (the fuzz targets use
+    # nightly but are never shipped). Remove once age moves to x25519-dalek 3.
+    { id = "RUSTSEC-2026-0620", reason = "4.1.3 only through age's x25519-dalek 2 (X25519, unaffected); AVX-512 in 4.x needs nightly, we build on stable" },
     # basic-toml is unmaintained (no fixed release, no vulnerability). It reads
     # age's i18n.toml at compile time (i18n-config, under age's i18n-embed);
     # nothing received at run time goes through it.
     { id = "RUSTSEC-2026-0374", reason = "unmaintained only; build-time parsing of age's own i18n.toml" },
+    # chrono is unmaintained (no vulnerability). rxing (the CLI's QR decoder)
+    # depends on it unconditionally, and uses it only for `Utc::now()` (the
+    # time stamp of a decoded result); the parts that parse dates are behind
+    # rxing's `client_support` feature, which we do not enable. Remove once
+    # rxing drops it.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained only; rxing uses just Utc::now()" },
 ]
 
 [licenses]
