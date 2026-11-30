@@ -14,6 +14,7 @@ use qrsend_core::payload::{UnpackSink, unpack, unpack_text};
 use qrsend_core::sanitize::{SafePath, numbered_name};
 
 use crate::store::Store;
+use crate::util;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Conflict {
@@ -102,23 +103,22 @@ impl UnpackSink for FsSink {
         };
         let mut w = BufWriter::with_capacity(1 << 20, file);
         io::copy(content, &mut w)?;
-        w.flush()?;
-        drop(w);
-        apply_metadata(&target, entry);
+        let file = w.into_inner().map_err(|e| e.into_error())?;
+        apply_metadata(&file, entry);
         Ok(())
     }
 }
 
-fn apply_metadata(path: &Path, entry: &Entry) {
+fn apply_metadata(file: &File, entry: &Entry) {
     #[cfg(unix)]
     if let Some(mode) = entry.mode {
         use std::os::unix::fs::PermissionsExt;
         // Only the executable bit is honored.
         let perm = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(perm));
+        let _ = file.set_permissions(fs::Permissions::from_mode(perm));
     }
-    if let Some(mtime) = entry.mtime {
-        let _ = filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(mtime, 0));
+    if let Some(time) = entry.mtime.and_then(util::unix_time) {
+        let _ = file.set_times(fs::FileTimes::new().set_modified(time));
     }
 }
 

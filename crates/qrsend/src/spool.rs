@@ -360,9 +360,26 @@ mod tests {
         }
         // The second one was last written to two days ago.
         let now = util::now();
-        let then = filetime::FileTime::from_unix_time(now - 2 * 24 * 3600, 0);
-        filetime::set_file_mtime(stale.join("body.bin"), then).unwrap();
-        filetime::set_file_mtime(&stale, then).unwrap();
+        let then = util::unix_time(now - 2 * 24 * 3600).unwrap();
+        for path in [stale.join("body.bin"), stale.clone()] {
+            // (`std::fs::set_times` needs Rust 1.99; a directory on Windows
+            // opens only with backup semantics and attribute access.)
+            let mut options = fs::OpenOptions::new();
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+                const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+                options
+                    .access_mode(FILE_WRITE_ATTRIBUTES)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+            }
+            #[cfg(not(windows))]
+            options.read(true);
+            let file = options.open(&path).unwrap();
+            file.set_times(fs::FileTimes::new().set_modified(then))
+                .unwrap();
+        }
         remove_stale_tmp(&root, now);
         assert!(fresh.join("body.bin").exists());
         assert!(!stale.exists());
