@@ -222,7 +222,7 @@ jobs:
     if: |
       always() && inputs.publish_npm &&
       needs.build.result == 'success' &&
-      needs.github-release.result != 'failure' && needs.github-release.result != 'cancelled'
+      (needs.github-release.result == 'success' || !inputs.publish_github_release)
     runs-on: ubuntu-latest
     environment: npm
     permissions:
@@ -314,7 +314,7 @@ jobs:
     if: |
       always() && inputs.publish_npm &&
       needs.check-version.result == 'success' &&
-      needs.github-release.result != 'failure' && needs.github-release.result != 'cancelled'
+      (needs.github-release.result == 'success' || !inputs.publish_github_release)
     runs-on: ubuntu-latest
     environment: npm
     permissions:
@@ -386,13 +386,18 @@ jobs:
 
   # (Beside npm, not after it. Like npm it follows the builds — where they
   # ran: with only crates.io selected there are none — and the GitHub Release.)
+  #
+  # A job that was meant to run must have succeeded: "skipped" is not good
+  # enough. 0.1.18 went to crates.io and @qrsend/web while the GitHub Release
+  # and the CLI on npm were skipped, because a build never got a runner and
+  # these jobs only refused a needed job that had failed or been cancelled.
   crates-io:
     needs: [check-version, build, github-release]
     if: |
       always() && inputs.publish_crates_io &&
       needs.check-version.result == 'success' &&
-      needs.build.result != 'failure' && needs.build.result != 'cancelled' &&
-      needs.github-release.result != 'failure' && needs.github-release.result != 'cancelled'
+      (needs.build.result == 'success' || !(inputs.publish_github_release || inputs.publish_npm)) &&
+      (needs.github-release.result == 'success' || !inputs.publish_github_release)
     runs-on: ubuntu-latest
     environment: crates-io
     permissions:
