@@ -139,6 +139,17 @@ pub fn now() -> i64 {
         .unwrap_or(0)
 }
 
+/// A time given as seconds since 1970 (negative before it), if this system
+/// can represent it.
+pub fn unix_time(secs: i64) -> Option<SystemTime> {
+    let d = std::time::Duration::from_secs(secs.unsigned_abs());
+    if secs >= 0 {
+        UNIX_EPOCH.checked_add(d)
+    } else {
+        UNIX_EPOCH.checked_sub(d)
+    }
+}
+
 pub fn parse_session(s: &str) -> Result<u32> {
     u32::from_str_radix(s.trim().trim_start_matches("0x"), 16)
         .with_context(|| format!("invalid session id {s:?} (expected 8 hex digits)"))
