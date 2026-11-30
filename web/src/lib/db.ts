@@ -32,7 +32,18 @@ function db(): Promise<IDBDatabase> {
 
 function wrap<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
-    req.onsuccess = () => resolve(req.result);
+    // Reading `result` can itself throw: WebKit 27 stores an X25519 or
+    // Ed25519 CryptoKey without complaint, then throws DataCloneError here
+    // when it is read back (older WebKit returned nothing instead). Thrown
+    // from the handler, it would leave this promise pending for ever, and
+    // "Create device ID" did nothing at all.
+    req.onsuccess = () => {
+      try {
+        resolve(req.result);
+      } catch (e) {
+        reject(e);
+      }
+    };
     req.onerror = () => reject(req.error);
   });
 }
