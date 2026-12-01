@@ -207,11 +207,27 @@ pub fn ranges(indices: &[u32]) -> String {
 }
 
 pub fn parse_ranges(s: &str) -> Result<Vec<u32>> {
+    // Segment indices never exceed the frame cap; refuse ranges that would
+    // expand past it instead of allocating for them.
+    let max = qrsend_core::frame::MAX_SEG_COUNT as u64;
     let mut out = Vec::new();
     for part in s.split(',').filter(|p| !p.is_empty()) {
         match part.split_once('-') {
-            Some((a, b)) => out.extend(a.parse::<u32>()?..=b.parse::<u32>()?),
-            None => out.push(part.parse()?),
+            Some((a, b)) => {
+                let (a, b) = (a.parse::<u32>()?, b.parse::<u32>()?);
+                if a > b || b as u64 > max || out.len() as u64 + (b as u64 - a as u64 + 1) > max + 1
+                {
+                    anyhow::bail!("range out of bounds: {part}");
+                }
+                out.extend(a..=b);
+            }
+            None => {
+                let v: u32 = part.parse()?;
+                if v as u64 > max {
+                    anyhow::bail!("index out of bounds: {part}");
+                }
+                out.push(v);
+            }
         }
     }
     Ok(out)
