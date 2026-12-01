@@ -67,21 +67,32 @@ fn items() -> Vec<Item> {
             .into_iter()
             .flatten()
             .flatten()
-            .map(|e| {
+            .filter_map(|e| {
                 let path = e.path();
+                // A spool still being packed (`.tmp-…`, under a day old) is
+                // in use, not left over: never list or clean it.
+                if e.file_name().to_string_lossy().starts_with(".tmp-")
+                    && e.metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age < std::time::Duration::from_secs(24 * 3600))
+                {
+                    return None;
+                }
                 let (size, modified) = util::disk_use(&path);
                 let what = match kind {
                     Kind::Inbox => received(&path),
                     _ => sent(&path),
                 };
-                Item {
+                Some(Item {
                     kind,
                     id: util::printable(&e.file_name().to_string_lossy()),
                     what: what.unwrap_or_else(|| "left over, of no use".into()),
                     path,
                     size,
                     modified,
-                }
+                })
             })
             .collect();
         found.sort_by_key(|i| i.modified);
