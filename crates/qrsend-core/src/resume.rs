@@ -39,6 +39,11 @@ fn get_leb(data: &[u8], pos: &mut usize) -> Result<u64, ResumeError> {
     for shift in (0..64).step_by(7) {
         let b = *data.get(*pos).ok_or(ResumeError::Malformed)?;
         *pos += 1;
+        // The tenth byte may only contribute bit 63; anything more would
+        // overflow u64 and must not be silently truncated.
+        if shift == 63 && b & 0x7e != 0 {
+            return Err(ResumeError::Malformed);
+        }
         v |= ((b & 0x7f) as u64) << shift;
         if b & 0x80 == 0 {
             return Ok(v);
@@ -144,7 +149,7 @@ impl ResumeCode {
                 .ok_or(ResumeError::Malformed)?;
             let len = get_leb(payload, &mut pos)?;
             end = start.checked_add(len).ok_or(ResumeError::Malformed)?;
-            if end > crate::frame::MAX_U24 as u64 + 1 {
+            if end > crate::frame::MAX_SEG_COUNT as u64 + 1 {
                 return Err(ResumeError::Malformed);
             }
             segments.extend(start as u32..end as u32);
