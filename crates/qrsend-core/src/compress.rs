@@ -74,8 +74,9 @@ mod imp {
     }
 
     pub fn decoder<'a, R: BufRead + 'a>(inner: R) -> io::Result<Box<dyn Read + 'a>> {
-        // Allow windows up to 2 GiB (long-distance matching on huge inputs).
-        decoder_with_window(inner, 31)
+        // Cap the window at 128 MiB: a frame declaring a larger window
+        // would otherwise force a multi-GiB allocation on decode.
+        decoder_with_window(inner, 27)
     }
 
     /// A decoder that refuses frames asking for a window above
