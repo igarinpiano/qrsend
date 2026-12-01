@@ -71,11 +71,33 @@ fn write(keys: &[(i64, OnceSecret)]) -> Result<()> {
     Ok(())
 }
 
+/// Runs `f` holding an exclusive lock on the key file, so concurrent
+/// processes cannot lose each other's read-modify-write updates.
+fn locked<T>(f: impl FnOnce() -> T) -> T {
+    #[cfg(unix)]
+    let _guard = {
+        use std::os::unix::io::AsRawFd;
+        let _ = paths::create_private(&paths::data_dir());
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .open(paths::data_dir().join("one-time-keys.lock"))
+            .ok();
+        if let Some(file) = &file {
+            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        }
+        file
+    };
+    f()
+}
+
 /// Keeps the secret half of a key that is about to be shown.
 pub fn keep(secret: &OnceSecret) -> Result<()> {
-    let mut keys = pending();
-    keys.push((util::now(), secret.clone()));
-    write(&keys)
+    locked(|| {
+        let mut keys = pending();
+        keys.push((util::now(), secret.clone()));
+        write(&keys)
+    })
 }
 
 /// Destroys the keys with these names (see `OncePublic::id`): the transfer
@@ -84,13 +106,15 @@ pub fn destroy(ids: &[[u8; 8]]) {
     if ids.is_empty() {
         return;
     }
-    let keys = pending();
-    let left: Vec<_> = keys
-        .iter()
-        .filter(|(_, secret)| !ids.contains(&secret.public().id()))
-        .cloned()
-        .collect();
-    if left.len() != keys.len() {
-        let _ = write(&left);
-    }
+    locked(|| {
+        let keys = pending();
+        let left: Vec<_> = keys
+            .iter()
+            .filter(|(_, secret)| !ids.contains(&secret.public().id()))
+            .cloned()
+            .collect();
+        if left.len() != keys.len() {
+            let _ = write(&left);
+        }
+    });
 }
