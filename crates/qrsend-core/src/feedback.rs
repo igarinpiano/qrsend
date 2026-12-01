@@ -189,6 +189,11 @@ fn get_leb(data: &[u8], pos: &mut usize) -> Result<u64, FeedbackError> {
     for shift in (0..64).step_by(7) {
         let b = *data.get(*pos).ok_or(FeedbackError::Malformed)?;
         *pos += 1;
+        // The tenth byte may only contribute bit 63; anything more would
+        // overflow u64 and must not be silently truncated.
+        if shift == 63 && b & 0x7e != 0 {
+            return Err(FeedbackError::Malformed);
+        }
         v |= ((b & 0x7f) as u64) << shift;
         if b & 0x80 == 0 {
             return Ok(v);
