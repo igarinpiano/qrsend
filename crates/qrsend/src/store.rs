@@ -11,6 +11,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::{paths, util};
 
+/// A per-process unique temporary name, so concurrent writers to the same
+/// session directory cannot clobber each other's half-written files.
+fn tmp_path(dir: &std::path::Path, name: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!("{name}.{}.{n}.tmp", std::process::id()))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State {
     pub session_id: u32,
@@ -101,13 +110,22 @@ impl Store {
         let raw = fs::read(dir.join("state.json"))
             .with_context(|| format!("no inbox session {}", session_hex(session_id)))?;
         let state: State = serde_json::from_slice(&raw)?;
+        if state.seg_count > qrsend_core::frame::MAX_SEG_COUNT {
+            anyhow::bail!(
+                "inbox session {} has an impossible segment count",
+                session_hex(session_id)
+            );
+        }
         let mut done = vec![false; state.seg_count as usize + 1];
         for i in util::parse_ranges(&state.done)? {
             if let Some(d) = done.get_mut(i as usize) {
                 *d = true;
             }
         }
-        let unverified = util::parse_ranges(&state.unverified)?;
+        let unverified: Vec<u32> = util::parse_ranges(&state.unverified)?
+            .into_iter()
+            .filter(|&i| i <= state.seg_count)
+            .collect();
         let body = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -162,7 +180,7 @@ impl Store {
     }
 
     pub fn write_meta(&mut self, data: &[u8]) -> Result<()> {
-        let tmp = self.dir.join("meta.bin.tmp");
+        let tmp = tmp_path(&self.dir, "meta.bin");
         fs::write(&tmp, data)?;
         fs::rename(tmp, self.dir.join("meta.bin"))?;
         self.done[0] = true;
@@ -193,7 +211,9 @@ impl Store {
     }
 
     pub fn forget(&mut self, index: u32) {
-        self.done[index as usize] = false;
+        if let Some(d) = self.done.get_mut(index as usize) {
+            *d = false;
+        }
         self.unverified.retain(|&i| i != index);
     }
 
@@ -208,7 +228,7 @@ impl Store {
         unverified.sort_unstable();
         self.state.unverified = util::ranges(&unverified);
         self.state.updated = util::now();
-        let tmp = self.dir.join("state.json.tmp");
+        let tmp = tmp_path(&self.dir, "state.json");
         fs::write(&tmp, serde_json::to_vec_pretty(&self.state)?)?;
         fs::rename(tmp, self.dir.join("state.json"))?;
         Ok(())
