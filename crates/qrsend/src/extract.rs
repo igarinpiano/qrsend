@@ -236,8 +236,13 @@ pub fn finalize(
                 ".qrsend-{}.partial",
                 session_hex(store.state.session_id)
             ));
-            if fs::symlink_metadata(&partial).is_ok() {
-                fs::remove_dir_all(&partial)?;
+            if let Ok(meta) = fs::symlink_metadata(&partial) {
+                // A stray file or link at this path must not wedge export.
+                if meta.is_dir() {
+                    fs::remove_dir_all(&partial)?;
+                } else {
+                    fs::remove_file(&partial)?;
+                }
             }
             // Made anew (never one that someone else put there), and for this
             // user only while it fills.
@@ -292,8 +297,15 @@ pub fn copy_to_clipboard(text: &str) -> Result<()> {
         let Ok(mut child) = Command::new(cmd).args(*args).stdin(Stdio::piped()).spawn() else {
             continue;
         };
-        child.stdin.take().unwrap().write_all(text.as_bytes())?;
-        if child.wait()?.success() {
+        // A tool that exits early (e.g. wl-copy without Wayland) fails the
+        // write; fall through to the next candidate instead of giving up.
+        let wrote = child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .is_ok();
+        if wrote && child.wait()?.success() {
             return Ok(());
         }
     }
