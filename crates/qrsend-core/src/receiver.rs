@@ -180,6 +180,14 @@ impl Receiver {
 
     /// Locks onto a session without a frame (restoring saved state).
     pub fn restore(&mut self, params: SessionParams) {
+        // Restored state is untrusted input too: keep it within the same
+        // bounds frames are validated against.
+        if params.seg_count > crate::frame::MAX_SEG_COUNT
+            || !(crate::frame::MIN_SEG_SHIFT..=crate::frame::MAX_SEG_SHIFT)
+                .contains(&params.seg_shift)
+        {
+            return;
+        }
         self.params = Some(params);
         self.done = vec![false; params.seg_count as usize + 1];
     }
