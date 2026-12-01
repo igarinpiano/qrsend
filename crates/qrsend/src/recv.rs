@@ -1337,9 +1337,30 @@ fn offer_text_actions(text: &str, out: &std::path::Path, session_id: u32) -> Res
             },
             "s" => {
                 std::fs::create_dir_all(out)?;
-                let path =
-                    extract::free_path(out, &format!("qrsend-{}.txt", session_hex(session_id)));
-                std::fs::write(&path, text)?;
+                // create_new, so a link planted after the free-name check
+                // cannot redirect the write.
+                let mut saved = None;
+                for _ in 0..100 {
+                    let path =
+                        extract::free_path(out, &format!("qrsend-{}.txt", session_hex(session_id)));
+                    match std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                    {
+                        Ok(mut f) => {
+                            use std::io::Write;
+                            f.write_all(text.as_bytes())?;
+                            saved = Some(path);
+                            break;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                let Some(path) = saved else {
+                    anyhow::bail!("could not find a free file name");
+                };
                 eprintln!("Saved {}", path.display());
             }
             "" => return Ok(()),
