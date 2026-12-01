@@ -100,6 +100,11 @@ pub struct Encoder {
     packer: Option<Packer<PackedBody>>,
     text: Option<String>,
     stream: Option<Stream>,
+    /// A file is between beginFile and endFile.
+    open_file: bool,
+    /// Paths already used, so duplicates are refused here instead of
+    /// producing a transfer the receiver must reject.
+    paths: std::collections::HashSet<String>,
 }
 
 #[wasm_bindgen]
@@ -130,6 +135,8 @@ impl Encoder {
             packer: None,
             text: None,
             stream: None,
+            open_file: false,
+            paths: std::collections::HashSet::new(),
         })
     }
 
@@ -151,6 +158,12 @@ impl Encoder {
     #[wasm_bindgen(js_name = addDir)]
     pub fn add_dir(&mut self, path: &str, last_modified: Option<f64>) -> JsResult<()> {
         receivable(path)?;
+        if self.open_file {
+            return Err(js_err("endFile() the current file first"));
+        }
+        if !self.paths.insert(path.to_string()) {
+            return Err(js_err("duplicate path"));
+        }
         self.packer()?.add_dir(path, seconds(last_modified));
         Ok(())
     }
@@ -160,18 +173,32 @@ impl Encoder {
     #[wasm_bindgen(js_name = beginFile)]
     pub fn begin_file(&mut self, path: &str, last_modified: Option<f64>) -> JsResult<()> {
         receivable(path)?;
+        if self.open_file {
+            return Err(js_err("endFile() the current file first"));
+        }
+        if !self.paths.insert(path.to_string()) {
+            return Err(js_err("duplicate path"));
+        }
         self.packer()?
             .begin_file(path, None, seconds(last_modified));
+        self.open_file = true;
         Ok(())
     }
 
     pub fn write(&mut self, chunk: &[u8]) -> JsResult<()> {
+        if !self.open_file {
+            return Err(js_err("beginFile() a file first"));
+        }
         self.packer()?.write_chunk(chunk).map_err(js_err)
     }
 
     #[wasm_bindgen(js_name = endFile)]
     pub fn end_file(&mut self) -> JsResult<()> {
+        if !self.open_file {
+            return Err(js_err("no file is open"));
+        }
         self.packer()?.end_file(None).map_err(js_err)?;
+        self.open_file = false;
         Ok(())
     }
 
@@ -192,6 +219,9 @@ impl Encoder {
     pub fn finish(&mut self) -> JsResult<()> {
         if self.stream.is_some() {
             return Err(js_err("finish() was called already"));
+        }
+        if self.open_file {
+            return Err(js_err("endFile() the current file first"));
         }
         let (hasher, packed): (PackedBody, Packed) = match self.text.take() {
             Some(text) => {
