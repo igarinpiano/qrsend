@@ -88,7 +88,7 @@ pub fn check_private(dir: &Path) -> io::Result<()> {
             )
         };
         let leaf = std::fs::symlink_metadata(dir)?;
-        if !leaf.is_dir() || leaf.uid() != me || leaf.mode() & 0o002 != 0 {
+        if !leaf.is_dir() || leaf.uid() != me || leaf.mode() & 0o022 != 0 {
             return Err(refuse(dir));
         }
         let full = std::fs::canonicalize(dir)?;
