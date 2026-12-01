@@ -16,6 +16,10 @@ pub const MAX_SYMBOL_SIZE: usize = u16::MAX as usize;
 pub const MIN_SEG_SHIFT: u8 = 12;
 pub const MAX_SEG_SHIFT: u8 = 30;
 pub const MAX_U24: u32 = 0xFF_FFFF;
+/// Upper bound on segments per session. Receivers allocate per-segment
+/// state, so an unbounded (u24) count would let one frame force large
+/// allocations; 2^20 segments at the minimum segment size is already 4 GiB.
+pub const MAX_SEG_COUNT: u32 = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FrameHeader {
@@ -148,6 +152,9 @@ impl Frame {
 pub(crate) fn validate(h: &FrameHeader, symbol_size: usize) -> Result<(), FrameError> {
     if !(MIN_SEG_SHIFT..=MAX_SEG_SHIFT).contains(&h.seg_shift) {
         return Err(FrameError::Invalid("seg_shift"));
+    }
+    if h.seg_count > MAX_SEG_COUNT {
+        return Err(FrameError::Invalid("seg_count"));
     }
     if h.seg_index > h.seg_count {
         return Err(FrameError::Invalid("seg_index"));
