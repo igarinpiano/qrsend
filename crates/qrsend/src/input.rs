@@ -314,6 +314,11 @@ fn read_y4m<R: BufRead>(mut r: R, tx: &Sender<Picture>, dedupe: bool) -> Result<
     if !(1..=MAX_SIDE).contains(&w) || !(1..=MAX_SIDE).contains(&h) {
         bail!("unsupported Y4M picture size {w}×{h} (at most {MAX_SIDE} on each side)");
     }
+    // Bound the pixel count too: sides alone would let a tiny header force
+    // hundreds of megabytes of plane allocations.
+    if w.checked_mul(h).is_none_or(|n| n > 33_554_432) {
+        bail!("unsupported Y4M picture size {w}×{h} (too many pixels)");
+    }
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     // The size of each of the two chroma planes.
     let chroma = match header_value(&fields, 'C').unwrap_or("420jpeg") {
