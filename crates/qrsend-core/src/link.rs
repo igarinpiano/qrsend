@@ -234,7 +234,12 @@ impl TcpOffer {
             let a = std::str::from_utf8(take(len)?).map_err(|_| LinkError::Malformed)?;
             addresses.push(a.to_string());
         }
-        let more = take(16).ok().map(|m| m.try_into().unwrap());
+        // A trailing partial key is malformed, not the legacy no-key form.
+        let more = match rest.len() {
+            0 => None,
+            16 => Some(rest.try_into().unwrap()),
+            _ => return Err(LinkError::Malformed),
+        };
         Ok(TcpOffer {
             port,
             key,
