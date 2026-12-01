@@ -323,6 +323,10 @@ pub struct Found {
 pub fn detect_grids(img: Luma<'_>) -> Vec<Found> {
     use rqrr::BitGrid;
     let (w, px) = (img.width, img.pixels);
+    // Luma's fields are public; a short pixel buffer must not panic.
+    if w.checked_mul(img.height).is_none_or(|n| px.len() < n) {
+        return Vec::new();
+    }
     let mut prepared =
         rqrr::PreparedImage::prepare_from_greyscale(w, img.height, |x, y| px[y * w + x]);
     prepared
