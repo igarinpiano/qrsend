@@ -1717,6 +1717,14 @@ impl Receive {
         seg_count: u32,
     ) -> JsResult<()> {
         let session_id = u32::from_str_radix(session, 16).map_err(js_err)?;
+        // The same bounds frames are validated against; restored values
+        // must not drive shifts or allocations past them.
+        if !(qrsend_core::frame::MIN_SEG_SHIFT..=qrsend_core::frame::MAX_SEG_SHIFT)
+            .contains(&seg_shift)
+            || seg_count > qrsend_core::frame::MAX_SEG_COUNT
+        {
+            return Err(js_err("invalid session parameters"));
+        }
         self.rx.restore(SessionParams {
             session_id,
             flags,
@@ -1878,6 +1886,9 @@ impl Receive {
     #[wasm_bindgen(js_name = segmentLength)]
     pub fn segment_length(&self, index: u32) -> JsResult<f64> {
         let (m, p) = self.manifest_and_params()?;
+        if index == 0 || index > p.seg_count {
+            return Err(js_err("no such body segment"));
+        }
         let nominal = 1u64 << p.seg_shift;
         let start = (index as u64 - 1) * nominal;
         Ok(m.body.length.saturating_sub(start).min(nominal) as f64)
