@@ -247,6 +247,11 @@ fn validate(m: &Manifest) -> Result<(), MetaError> {
     if m.qrsend != MANIFEST_VERSION {
         return bad("unsupported manifest version");
     }
+    // Bound entry count: a highly compressible manifest could otherwise
+    // expand into millions of entries and allocations far beyond its size.
+    if m.entries.len() > 100_000 {
+        return bad("too many manifest entries");
+    }
     for e in &m.entries {
         match e.kind {
             EntryType::File if e.size.is_none() || e.blake3.is_none() => {
