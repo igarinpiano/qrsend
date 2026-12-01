@@ -451,6 +451,8 @@ fn serve_one<S: SegmentSource + Send + 'static>(
         mut to_sender,
         ..
     } = proven;
+    // A receiver that stops reading must not block the sender forever.
+    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
     if let (Ok(own), Ok(other)) = (stream.local_addr(), stream.peer_addr()) {
         log::line("link", || {
             format!("TCP: a receiver connected {}", path_said(own, other))
@@ -507,11 +509,19 @@ fn serve_one<S: SegmentSource + Send + 'static>(
         let mut message = Vec::with_capacity(MESSAGE_BYTES + SYMBOL_SIZE + 64);
         let mut records = 0;
         while message.len() < MESSAGE_BYTES {
-            let Ok(Some(frame)) = out.direct.next_frame() else {
-                break;
-            };
-            direct::pack(&mut message, &frame.encode());
-            records += 1;
+            match out.direct.next_frame() {
+                Ok(Some(frame)) => {
+                    direct::pack(&mut message, &frame.encode());
+                    records += 1;
+                }
+                Ok(None) => break,
+                // A source error is not "nothing to send": stop instead of
+                // idling forever on a broken spool.
+                Err(_) => {
+                    out.failed = true;
+                    break;
+                }
+            }
         }
         if records == 0 {
             // Everything was sent; the receiver's report decides what follows.
@@ -623,6 +633,22 @@ pub fn connect(offer: TcpOffer, session_id: u32) -> Link {
 fn dial(offer: &TcpOffer) -> Option<TcpStream> {
     offer.addresses.iter().find_map(|a| {
         let ip: IpAddr = a.parse().ok()?;
+        // Offers name LAN addresses; a scanned code must not make this
+        // device connect to arbitrary public addresses.
+        let local = match ip {
+            IpAddr::V4(v4) => {
+                v4.is_private()
+                    || v4.is_loopback()
+                    || v4.is_link_local()
+                    || (v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
+            }
+            IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
+            }
+        };
+        if !local {
+            return None;
+        }
         TcpStream::connect_timeout(&SocketAddr::new(ip, offer.port), CONNECT_TIMEOUT).ok()
     })
 }
