@@ -323,21 +323,39 @@ pub trait UnpackSink {
 pub fn plan_paths(manifest: &Manifest) -> Result<Vec<SafePath>, UnpackError> {
     let mut exact = HashSet::new();
     let mut folded = HashSet::new();
+    // Renamed directories, as (original components, planned components), so
+    // entries below them follow the rename.
+    let mut dir_renames: Vec<(Vec<String>, Vec<String>)> = Vec::new();
     let mut out = Vec::with_capacity(manifest.entries.len());
     for e in &manifest.entries {
-        let mut p = SafePath::parse(&e.path)?;
-        if !exact.insert(p.clone()) {
+        let parsed = SafePath::parse(&e.path)?;
+        // Apply the longest matching directory rename to this path.
+        let mut components: Vec<String> = parsed.components().to_vec();
+        if let Some((from, to)) = dir_renames
+            .iter()
+            .filter(|(from, _)| components.starts_with(from))
+            .max_by_key(|(from, _)| from.len())
+        {
+            let mut rewritten = to.clone();
+            rewritten.extend_from_slice(&components[from.len()..]);
+            components = rewritten;
+        }
+        let mut p = SafePath::parse(&components.join("/"))?;
+        if exact.contains(&p) {
             return Err(UnpackError::Duplicate(e.path.clone()));
         }
-        // Case-insensitive file systems would silently merge these; rename files.
-        if e.kind == EntryType::File {
-            let base = p.file_name().to_string();
-            let mut n = 1;
-            while folded.contains(&p.fold_key()) {
-                p = p.with_file_name(numbered_name(&base, n));
-                n += 1;
-            }
+        // Case-insensitive file systems would silently merge these; rename
+        // files and directories alike, avoiding names already planned.
+        let base = p.file_name().to_string();
+        let mut n = 1;
+        while folded.contains(&p.fold_key()) || exact.contains(&p) {
+            p = p.with_file_name(numbered_name(&base, n));
+            n += 1;
         }
+        if e.kind == EntryType::Dir && p != parsed {
+            dir_renames.push((parsed.components().to_vec(), p.components().to_vec()));
+        }
+        exact.insert(p.clone());
         folded.insert(p.fold_key());
         out.push(p);
     }
@@ -508,6 +526,40 @@ mod tests {
             assert_eq!(sink.0["d/a.txt"], b"hello");
             assert_eq!(sink.0["d/A (1).TXT"], b"other");
         }
+    }
+
+    #[test]
+    fn plan_paths_renames_colliding_dirs_and_their_children() {
+        let entry = |path: &str, kind: EntryType| Entry {
+            path: path.to_string(),
+            kind,
+            size: None,
+            blake3: None,
+            mode: None,
+            mtime: None,
+        };
+        let (_, mut m) = pack(PackOptions::default());
+        m.entries = vec![
+            entry("D", EntryType::Dir),
+            entry("D/a.txt", EntryType::File),
+            entry("d", EntryType::Dir),
+            entry("d/a.txt", EntryType::File),
+            entry("A (1).TXT", EntryType::Dir),
+            entry("a.txt", EntryType::File),
+            entry("A.TXT", EntryType::File),
+        ];
+        let planned: Vec<String> = plan_paths(&m)
+            .unwrap()
+            .iter()
+            .map(|p| p.to_string())
+            .collect();
+        let folded: std::collections::HashSet<String> =
+            planned.iter().map(|p| p.to_lowercase()).collect();
+        assert_eq!(folded.len(), planned.len(), "planned: {planned:?}");
+        assert!(
+            planned.contains(&"d (1)/a.txt".to_string()),
+            "planned: {planned:?}"
+        );
     }
 
     #[test]
