@@ -1620,3 +1620,130 @@ fn secure_takes_and_sends_only_what_is_encrypted_between_trusted_devices() {
         "{said}"
     );
 }
+
+/// A clipboard tool that cannot work here (wl-copy outside Wayland) quits
+/// before reading a long text: the next one is tried instead of giving up
+/// with "Broken pipe".
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn copy_goes_on_to_the_next_clipboard_tool() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new("clipboard");
+    let bin = env.path("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for (name, script) in [
+        (
+            "wl-copy",
+            "echo 'Failed to connect to a Wayland server' >&2; exit 1",
+        ),
+        ("xclip", "cat > \"$CLIPBOARD_FILE\""),
+    ] {
+        let file = bin.join(name);
+        fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut path = bin.into_os_string();
+    path.push(":/usr/bin:/bin");
+    // Longer than a pipe holds (64 KiB), so the write meets the closed end.
+    let mut x = 0x2545_F491_4F6C_DD1Du64;
+    let text: String = (0..100_000)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (b'a' + (x % 26) as u8) as char
+        })
+        .collect();
+    let sent = env.run(&[
+        "send",
+        "--plain",
+        "--no-compress",
+        "--text",
+        &text,
+        "--export-text",
+        "frames.txt",
+        "--frames",
+        "400",
+    ]);
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+    let out = env
+        .command(
+            "them",
+            &["recv", "--text", "frames.txt", "--copy", "-o", "out"],
+        )
+        .env("PATH", path)
+        .env("CLIPBOARD_FILE", env.path("clipboard.txt"))
+        .stdout(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("Copied to the clipboard"), "{said}");
+    assert_eq!(fs::read_to_string(env.path("clipboard.txt")).unwrap(), text);
+}
+
+/// `storage clean` leaves alone a spool that a running `send` is packing:
+/// removing it made that send fail at the very end. Older leftovers go.
+#[test]
+fn storage_clean_leaves_a_send_that_is_packing_alone() {
+    let env = Env::new("packing");
+    let packing = env.path("me/cache/send/.tmp-0000aaaa");
+    fs::create_dir_all(&packing).unwrap();
+    fs::write(packing.join("body.bin"), vec![7u8; 10_000]).unwrap();
+    let listed = env.run(&["storage"]);
+    let said = String::from_utf8_lossy(&listed.stdout).into_owned();
+    assert!(
+        said.contains("being packed by a send that is running"),
+        "{said}"
+    );
+
+    let out = env.run(&["storage", "clean", "--all", "--yes"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(packing.join("body.bin").exists());
+    let out = env.run(&["storage", "clean", ".tmp-0000aaaa", "--yes"]);
+    assert!(!out.status.success());
+    assert!(packing.join("body.bin").exists());
+}
+
+/// Receivers that show one-time keys at the same time each keep theirs:
+/// the file of keys was read, added to and written back without a lock,
+/// and keys were lost (their transfers could not be opened).
+#[test]
+fn one_time_keys_made_at_the_same_time_are_all_kept() {
+    let env = Env::new("once-at-once");
+    assert!(env.run(&["id"]).status.success());
+    fs::write(env.path("nothing.txt"), "").unwrap();
+    let children: Vec<_> = (0..16)
+        .map(|_| {
+            env.command(
+                "me",
+                &[
+                    "recv",
+                    "--one-time-key",
+                    "--text",
+                    "nothing.txt",
+                    "-o",
+                    "out",
+                ],
+            )
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+        })
+        .collect();
+    for mut child in children {
+        child.wait().unwrap();
+    }
+    let kept = fs::read_to_string(env.path("me/data/one-time-keys")).unwrap();
+    assert_eq!(kept.lines().count(), 16, "{kept}");
+}
