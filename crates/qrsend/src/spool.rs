@@ -315,12 +315,19 @@ fn cleanup_old(root: &std::path::Path) {
 /// at the very end).
 fn remove_stale_tmp(root: &std::path::Path, now: i64) {
     for e in fs::read_dir(root).into_iter().flatten().flatten() {
-        if e.file_name().to_string_lossy().starts_with(".tmp-")
-            && now - util::disk_use(&e.path()).1 > STALE_TMP_SECS
-        {
+        if e.file_name().to_string_lossy().starts_with(".tmp-") && !packing(&e.path(), now) {
             let _ = fs::remove_dir_all(e.path());
         }
     }
+}
+
+/// Whether this is a spool in the making that may still be packed by a
+/// `send` that is running (written to within the last day): nothing may
+/// remove it (`qrsend storage clean` neither).
+pub fn packing(path: &std::path::Path, now: i64) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with(".tmp-"))
+        && now - util::disk_use(path).1 <= STALE_TMP_SECS
 }
 
 pub struct FileSource {
