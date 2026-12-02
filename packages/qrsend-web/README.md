@@ -49,6 +49,10 @@ pattern pick both up without any configuration (tested with Vite).
 | a `FileList` or an array of `File`s | several files, in their folders when they come from `<input webkitdirectory>` |
 | an array of `{ path, data?, lastModified? }` | files (and, without `data`, folders) at the paths you give |
 
+Paths that a receiver would not save are refused before anything is sent:
+ones that reach outside the receiver's folder (`../x`, `C:/x`),
+and a path given twice (two files, or a file and a folder, at the same path).
+
 The player goes on until `stop()`. Give the canvas its size with CSS; the
 codes are drawn sharp at the device's pixel ratio.
 

@@ -212,6 +212,10 @@ async function pack(e: WasmEncoder, content: Content, options: EncodeOptions): P
   let done = 0;
   // Folders that files are in are added for them; empty ones are listed.
   const folders = new Set<string>();
+  // A path that is there twice (a file twice, or a file and a folder) makes a
+  // transfer that no receiver opens: refused here, before anything is sent.
+  const files = new Set<string>();
+  const twice = (path: string) => new Error(`the same path twice: ${JSON.stringify(path)}`);
   for (const item of items) {
     // Backslashes separate folders too; empty names ("a//b", "/a/") go.
     const parts = item.path.replaceAll("\\", "/").split("/").filter(Boolean);
@@ -220,11 +224,13 @@ async function pack(e: WasmEncoder, content: Content, options: EncodeOptions): P
     let folder = "";
     for (const part of parts.slice(0, -1)) {
       folder = folder ? `${folder}/${part}` : part;
+      if (files.has(folder)) throw twice(folder);
       if (!folders.has(folder)) {
         folders.add(folder);
         e.addDir(folder, undefined);
       }
     }
+    if (files.has(path)) throw twice(path);
     if (item.data === undefined) {
       if (!folders.has(path)) {
         folders.add(path);
@@ -232,6 +238,8 @@ async function pack(e: WasmEncoder, content: Content, options: EncodeOptions): P
       }
       continue;
     }
+    if (folders.has(path)) throw twice(path);
+    files.add(path);
     e.beginFile(path, item.lastModified);
     for await (const chunk of chunks(item.data)) {
       e.write(chunk);

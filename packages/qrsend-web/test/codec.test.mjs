@@ -98,6 +98,20 @@ test("paths are made safe to save", async () => {
   // What could land outside the receiver's folder is not sent at all.
   await assert.rejects(Encoder.create([{ path: "../../etc/passwd", data: "no" }]), /unsafe path/);
   await assert.rejects(Encoder.create([{ path: "C:/Windows/x", data: "no" }]), /unsafe path/);
+  // A path that is there twice made a transfer that came through whole and
+  // then did not open ("duplicate path"): it is not sent either.
+  for (const items of [
+    [{ path: "a.txt", data: "1" }, { path: "a.txt", data: "2" }],
+    [{ path: "a/b.txt", data: "1" }, { path: "a//b.txt", data: "2" }],
+    [{ path: "a", data: "1" }, { path: "a/b.txt", data: "2" }],
+    [{ path: "a/b.txt", data: "1" }, { path: "a", data: "2" }],
+    [{ path: "a" }, { path: "a", data: "2" }],
+  ]) {
+    await assert.rejects(Encoder.create(items), /the same path twice/, JSON.stringify(items));
+  }
+  // A folder listed again, or one that files are in, is no such thing.
+  const folders = await Encoder.create([{ path: "a/b.txt", data: "1" }, { path: "a" }, { path: "a/" }]);
+  assert.deepEqual((await decode(codes(folders))).result().files.map((f) => f.path), ["a/b.txt"]);
   // Slashes at either end go, backslashes separate folders; a long run of
   // slashes takes no time.
   const slashes = await Encoder.create([{ path: "/a\\b.txt/", data: "x" }, { path: "c" + "/".repeat(100_000) + "d", data: "y" }]);
