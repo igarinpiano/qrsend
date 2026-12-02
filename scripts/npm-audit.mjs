@@ -13,18 +13,7 @@ import { fileURLToPath } from "node:url";
 
 // By directory (from the root of the repository): each has its own lockfile.
 const IGNORED_IN = {
-  web: {
-    // deepmerge (every release from 4.2.0, the latest being 4.3.1, which has
-    // not changed since 2023): mergeObject() lets a "__proto__" key of the
-    // input reach the prototype of the returned object. No fixed release.
-    // Only build tools use it, to merge their own options:
-    // @sveltejs/vite-plugin-svelte (every version) and @rollup/plugin-node-resolve
-    // (through workbox-build, for the service worker). Neither is given
-    // anything that comes from outside the repository, and none of it is in
-    // what is deployed. Remove once they drop it or it is fixed.
-    "GHSA-gcqx-w48m-w2h4":
-      "deepmerge: no fixed release; build-time only, merging our own options",
-  },
+  web: {},
   "packages/qrsend-web": {},
 };
 
