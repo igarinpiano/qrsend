@@ -324,16 +324,21 @@ pub fn plan_paths(manifest: &Manifest) -> Result<Vec<SafePath>, UnpackError> {
     let mut exact = HashSet::new();
     let mut folded = HashSet::new();
     let mut out = Vec::with_capacity(manifest.entries.len());
+    // Every name in the list, and every folder a name is in: a new name for a
+    // file must be none of these, or a folder listed later (or the folder of
+    // a later file) would find a file in its place.
+    let mut listed: Option<HashSet<String>> = None;
     for e in &manifest.entries {
         let mut p = SafePath::parse(&e.path)?;
         if !exact.insert(p.clone()) {
             return Err(UnpackError::Duplicate(e.path.clone()));
         }
         // Case-insensitive file systems would silently merge these; rename files.
-        if e.kind == EntryType::File {
+        if e.kind == EntryType::File && folded.contains(&p.fold_key()) {
+            let listed = listed.get_or_insert_with(|| listed_names(manifest));
             let base = p.file_name().to_string();
             let mut n = 1;
-            while folded.contains(&p.fold_key()) {
+            while folded.contains(&p.fold_key()) || listed.contains(&p.fold_key()) {
                 p = p.with_file_name(numbered_name(&base, n));
                 n += 1;
             }
@@ -342,6 +347,26 @@ pub fn plan_paths(manifest: &Manifest) -> Result<Vec<SafePath>, UnpackError> {
         out.push(p);
     }
     Ok(out)
+}
+
+/// The fold keys (see [`SafePath::fold_key`]) of every entry and of every
+/// folder an entry is in.
+fn listed_names(manifest: &Manifest) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for e in &manifest.entries {
+        let Ok(p) = SafePath::parse(&e.path) else {
+            continue;
+        };
+        let key = p.fold_key();
+        // (Each folder of a name is a part of it that ends before a '/'.)
+        for (i, c) in key.char_indices() {
+            if c == '/' {
+                names.insert(key[..i].to_string());
+            }
+        }
+        names.insert(key);
+    }
+    names
 }
 
 fn decoded_reader<'a, R: Read + 'a>(encoding: Encoding, body: R) -> io::Result<Box<dyn Read + 'a>> {
@@ -508,6 +533,50 @@ mod tests {
             assert_eq!(sink.0["d/a.txt"], b"hello");
             assert_eq!(sink.0["d/A (1).TXT"], b"other");
         }
+    }
+
+    #[test]
+    fn a_renamed_file_does_not_take_a_name_listed_later() {
+        // `A.TXT` becomes `A (1).TXT` (it would merge with `a.txt` on a
+        // case-insensitive file system). That name must not be one that a
+        // folder later in the list has, or that a file's folder has: the
+        // folder could not be made.
+        let entry = |path: &str, kind: EntryType| Entry {
+            path: path.to_string(),
+            kind,
+            size: (kind == EntryType::File).then_some(0),
+            blake3: (kind == EntryType::File).then(|| blake3::hash(b"").to_hex().to_string()),
+            mode: None,
+            mtime: None,
+        };
+        let (_, mut m) = pack(PackOptions::default());
+        m.entries = vec![
+            entry("a.txt", EntryType::File),
+            entry("A.TXT", EntryType::File),
+            entry("A (1).TXT", EntryType::Dir),
+            entry("A (1).TXT/x", EntryType::File),
+            entry("b", EntryType::File),
+            entry("B", EntryType::File),
+            entry("b (1)/y", EntryType::File),
+        ];
+        let planned: Vec<String> = plan_paths(&m)
+            .unwrap()
+            .iter()
+            .map(|p| p.to_string())
+            .collect();
+        let folded: HashSet<String> = planned.iter().map(|p| p.to_lowercase()).collect();
+        assert_eq!(folded.len(), planned.len(), "{planned:?}");
+        for (i, p) in planned.iter().enumerate() {
+            for q in &planned[i + 1..] {
+                let (p, q) = (p.to_lowercase(), q.to_lowercase());
+                assert!(
+                    !q.starts_with(&format!("{p}/")) || m.entries[i].kind == EntryType::Dir,
+                    "{p} is a file and also a folder: {planned:?}"
+                );
+            }
+        }
+        assert_eq!(planned[2], "A (1).TXT");
+        assert_eq!(planned[3], "A (1).TXT/x");
     }
 
     #[test]
