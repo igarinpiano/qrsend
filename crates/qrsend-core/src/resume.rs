@@ -39,6 +39,10 @@ fn get_leb(data: &[u8], pos: &mut usize) -> Result<u64, ResumeError> {
     for shift in (0..64).step_by(7) {
         let b = *data.get(*pos).ok_or(ResumeError::Malformed)?;
         *pos += 1;
+        // The tenth byte holds bit 63 only: more would not fit in 64 bits.
+        if shift == 63 && b & 0x7e != 0 {
+            return Err(ResumeError::Malformed);
+        }
         v |= ((b & 0x7f) as u64) << shift;
         if b & 0x80 == 0 {
             return Ok(v);
@@ -162,6 +166,27 @@ impl ResumeCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_number_too_large_for_64_bits_is_refused() {
+        // Ten bytes: the last may add bit 63 only. Anything more used to be
+        // dropped silently, so that another number was read than was written.
+        let mut pos = 0;
+        let max = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+        assert_eq!(get_leb(&max, &mut pos).unwrap(), u64::MAX);
+        for last in [0x02, 0x7f] {
+            let mut too_large = max;
+            too_large[9] = last;
+            let mut pos = 0;
+            assert!(matches!(
+                get_leb(&too_large, &mut pos),
+                Err(ResumeError::Malformed)
+            ));
+        }
+        let mut written = Vec::new();
+        put_leb(&mut written, u64::MAX);
+        assert_eq!(written, max);
+    }
 
     #[test]
     fn roundtrip() {
