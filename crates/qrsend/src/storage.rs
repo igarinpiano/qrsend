@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use clap::Subcommand;
 
-use crate::spool::{MAX_AGE_SECS, NOT_KEPT, SpoolInfo};
+use crate::spool::{self, MAX_AGE_SECS, NOT_KEPT, SpoolInfo};
 use crate::store::State;
 use crate::{identity, log, paths, util};
 
@@ -57,6 +57,8 @@ struct Item {
     /// When it was last written (seconds since 1970).
     modified: i64,
     what: String,
+    /// Being packed by a `send` that is running: listed, never removed.
+    busy: bool,
 }
 
 /// Everything kept, in the order it is listed.
@@ -70,7 +72,11 @@ fn items() -> Vec<Item> {
             .map(|e| {
                 let path = e.path();
                 let (size, modified) = util::disk_use(&path);
+                // (A send still packing it: removing it would make that send
+                // fail at the very end.)
+                let busy = kind == Kind::Sent && spool::packing(&path, util::now());
                 let what = match kind {
+                    _ if busy => Some("being packed by a send that is running".into()),
                     Kind::Inbox => received(&path),
                     _ => sent(&path),
                 };
@@ -81,6 +87,7 @@ fn items() -> Vec<Item> {
                     path,
                     size,
                     modified,
+                    busy,
                 }
             })
             .collect();
@@ -98,6 +105,7 @@ fn items() -> Vec<Item> {
             size,
             modified,
             what: format!("{logs} log{}", if logs == 1 { "" } else { "s" }),
+            busy: false,
         });
     }
     out
@@ -288,7 +296,19 @@ fn ask(prompt: &str) -> Result<Option<String>> {
 }
 
 fn clean(args: CleanArgs) -> Result<()> {
-    let items = items();
+    let (busy, items): (Vec<Item>, Vec<Item>) = items().into_iter().partition(|i| i.busy);
+    if let Some(item) = busy.iter().find(|i| args.ids.contains(&i.id)) {
+        bail!(
+            "{} is being packed by a send that is running: it cannot be removed now",
+            item.id
+        );
+    }
+    if !busy.is_empty() {
+        println!(
+            "Left alone: {} being packed by a send that is running.",
+            util::human_bytes(busy.iter().map(|i| i.size).sum())
+        );
+    }
     if items.is_empty() {
         println!("QRSend keeps nothing on this machine: there is nothing to remove.");
         return Ok(());

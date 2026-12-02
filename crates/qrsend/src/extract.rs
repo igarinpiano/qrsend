@@ -236,8 +236,12 @@ pub fn finalize(
                 ".qrsend-{}.partial",
                 session_hex(store.state.session_id)
             ));
-            if fs::symlink_metadata(&partial).is_ok() {
-                fs::remove_dir_all(&partial)?;
+            // (What was left there: a folder from a save that stopped, or
+            // anything else by that name, which would stop every save.)
+            match fs::symlink_metadata(&partial) {
+                Ok(m) if m.is_dir() => fs::remove_dir_all(&partial)?,
+                Ok(_) => fs::remove_file(&partial)?,
+                Err(_) => {}
             }
             // Made anew (never one that someone else put there), and for this
             // user only while it fills.
@@ -292,8 +296,10 @@ pub fn copy_to_clipboard(text: &str) -> Result<()> {
         let Ok(mut child) = Command::new(cmd).args(*args).stdin(Stdio::piped()).spawn() else {
             continue;
         };
-        child.stdin.take().unwrap().write_all(text.as_bytes())?;
-        if child.wait()?.success() {
+        // A tool that cannot work here quits before reading it all (wl-copy
+        // outside Wayland): the write fails, and the next tool is tried.
+        let wrote = child.stdin.take().unwrap().write_all(text.as_bytes());
+        if child.wait()?.success() && wrote.is_ok() {
             return Ok(());
         }
     }

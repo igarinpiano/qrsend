@@ -33,9 +33,29 @@ fn path() -> PathBuf {
     paths::data_dir().join("one-time-keys")
 }
 
+/// Runs `f` while no other process does (two receivers showing keys at the
+/// same time each read the file, added theirs and wrote it back: one key
+/// was lost, and its transfer could not be opened).
+fn locked<T>(f: impl FnOnce() -> T) -> T {
+    let lock = paths::create_private(&paths::data_dir()).and_then(|()| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(paths::data_dir().join("one-time-keys.lock"))
+    });
+    // (Without a lock — a file system that has none — as before.)
+    let _held = lock.and_then(|file| file.lock().map(|()| file));
+    f()
+}
+
 /// The keys kept (when each was made), without those that are too old:
 /// those are gone from the file after this.
 pub fn pending() -> Vec<(i64, OnceSecret)> {
+    locked(pending_unlocked)
+}
+
+fn pending_unlocked() -> Vec<(i64, OnceSecret)> {
     let Ok(text) = std::fs::read_to_string(path()) else {
         return Vec::new();
     };
@@ -73,9 +93,11 @@ fn write(keys: &[(i64, OnceSecret)]) -> Result<()> {
 
 /// Keeps the secret half of a key that is about to be shown.
 pub fn keep(secret: &OnceSecret) -> Result<()> {
-    let mut keys = pending();
-    keys.push((util::now(), secret.clone()));
-    write(&keys)
+    locked(|| {
+        let mut keys = pending_unlocked();
+        keys.push((util::now(), secret.clone()));
+        write(&keys)
+    })
 }
 
 /// Destroys the keys with these names (see `OncePublic::id`): the transfer
@@ -84,13 +106,15 @@ pub fn destroy(ids: &[[u8; 8]]) {
     if ids.is_empty() {
         return;
     }
-    let keys = pending();
-    let left: Vec<_> = keys
-        .iter()
-        .filter(|(_, secret)| !ids.contains(&secret.public().id()))
-        .cloned()
-        .collect();
-    if left.len() != keys.len() {
-        let _ = write(&left);
-    }
+    locked(|| {
+        let keys = pending_unlocked();
+        let left: Vec<_> = keys
+            .iter()
+            .filter(|(_, secret)| !ids.contains(&secret.public().id()))
+            .cloned()
+            .collect();
+        if left.len() != keys.len() {
+            let _ = write(&left);
+        }
+    })
 }
