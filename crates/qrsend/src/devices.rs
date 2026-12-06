@@ -366,12 +366,12 @@ pub fn devices(cmd: DevicesCmd) -> Result<()> {
                 None => eprintln!(
                     "WARNING: this is an ID without post-quantum keys: what is sent to this \
                      device will be encrypted the older way only, and its signature checked the \
-                     older way only. (A device on a current version shows the full ID.)"
+                     older way only. (A device on 0.1.11 or later shows an ID with them.)"
                 ),
                 Some(Level::Earlier) => eprintln!(
                     "Note: this ID has the earlier post-quantum keys (ML-KEM-768, ML-DSA-65), \
-                     from a version before the strongest ones. A device on a current version \
-                     shows the full ID."
+                     from 0.1.11 to 0.1.18. A device on 0.1.19 or later shows an ID with the \
+                     strongest keys."
                 ),
                 Some(Level::Strongest) => {}
             }
