@@ -199,7 +199,7 @@
       <label class="field small">
         <span>Show the ID for</span>
         <select bind:value={showFor} onchange={show} data-testid="id-for">
-          <option value="current">This version and later (the strongest keys)</option>
+          <option value="current">Versions 0.1.19 and later (the strongest keys)</option>
           {#if earlier}
             <option value="earlier">Versions 0.1.11 to 0.1.18 (earlier post-quantum keys)</option>
           {/if}
@@ -274,7 +274,7 @@
                 post-quantum
               </span>
             {:else if d.pq}
-              <span class="badge" title="Known by its earlier post-quantum keys (an ID from 0.1.11 to 0.1.18): what is sent to it is encrypted with X25519 and ML-KEM-768 together, and its signature is checked with Ed25519 and ML-DSA-65. Have it show its ID again (on a current version) for the strongest keys.">
+              <span class="badge" title="Known by its earlier post-quantum keys (an ID from 0.1.11 to 0.1.18): what is sent to it is encrypted with X25519 and ML-KEM-768 together, and its signature is checked with Ed25519 and ML-DSA-65. Have it show its ID again (on 0.1.19 or later) for the strongest keys.">
                 earlier post-quantum
               </span>
             {:else}
@@ -294,7 +294,7 @@
     <p class="small warning" role="alert" data-testid="older-devices-warning">
       <strong>Older keys in use.</strong> What is sent to a device marked “older keys only” is encrypted the older way
       only, and its signature is checked the older way only (no protection against a future quantum computer). Have it
-      show its device ID again (on a current version) and add that here: its entry takes the new keys.
+      show its device ID again (on 0.1.11 or later) and add that here: its entry takes the new keys.
     </p>
   {/if}
 
@@ -314,12 +314,12 @@
       {:else if candidate.pq}
         <p class="small" data-testid="earlier-candidate-note">
           <span class="badge">earlier post-quantum keys</span> This ID is from 0.1.11 to 0.1.18 (ML-KEM-768, ML-DSA-65). A
-          device on a current version shows an ID with stronger keys.
+          device on 0.1.19 or later shows an ID with stronger keys.
         </p>
       {:else}
         <p class="small warning" role="alert" data-testid="older-candidate-warning">
           <span class="badge warn">older keys only</span> This ID has no post-quantum keys: what is sent to this device
-          will be encrypted the older way only. A device on a current version shows an ID with them.
+          will be encrypted the older way only. A device on 0.1.11 or later shows an ID with them.
         </p>
       {/if}
       <label class="field">
