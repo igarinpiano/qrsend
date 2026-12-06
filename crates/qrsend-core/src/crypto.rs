@@ -10,16 +10,21 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 
 use crate::manifest::{MetaSignature, signed_message};
 use crate::pq::{
-    self, HybridIdentity, HybridRecipient, OncePublic, OnceSecret, PqPublic, PqSecret,
+    self, HybridIdentity, HybridRecipient, Level, OncePublic, OnceSecret, PqPublic, PqSecret,
 };
 
 const ID_PREFIX: &str = "qrsend-id:1:";
-/// An ID with post-quantum keys: all four public keys as one base64url
-/// string (X25519, Ed25519, ML-KEM-768, ML-DSA-65), then the name.
+/// An ID with the earlier post-quantum keys: all four public keys as one
+/// base64url string (X25519, Ed25519, ML-KEM-768, ML-DSA-65), then the name.
 const ID_PREFIX_PQ: &str = "qrsend-id:2:";
+/// An ID with the strongest keys: all five public keys as one base64url
+/// string (X25519, Ed25519, ML-KEM-1024, ML-DSA-87, SLH-DSA-SHA2-256s),
+/// then the name.
+const ID_PREFIX_STRONG: &str = "qrsend-id:3:";
 const SECRET_HEADER: &str = "# QRSend device identity — keep this file private";
 const FPR_CONTEXT: &[u8] = b"QRSEND-FPR-v1";
 const FPR_CONTEXT_PQ: &[u8] = b"QRSEND-FPR-v2";
+const FPR_CONTEXT_STRONG: &[u8] = b"QRSEND-FPR-v3";
 
 #[derive(Debug, thiserror::Error)]
 pub enum CryptoError {
@@ -107,15 +112,19 @@ pub fn fingerprint(recipient: &str, verifying: &[u8; 32]) -> String {
     format!("{}-{}-{}", &s[..4], &s[4..8], &s[8..])
 }
 
-/// The fingerprint of a device with post-quantum keys, over all four keys:
+/// The fingerprint of a device with post-quantum keys, over all of its keys:
 /// 20 digits (about 66 bits; the 12 of the older kind were short).
 fn fingerprint_pq(x25519: &[u8; 32], verifying: &[u8; 32], pq: &PqPublic) -> String {
     let mut h = blake3::Hasher::new();
-    h.update(FPR_CONTEXT_PQ);
+    h.update(match pq.level() {
+        Level::Earlier => FPR_CONTEXT_PQ,
+        Level::Strongest => FPR_CONTEXT_STRONG,
+    });
     h.update(x25519);
     h.update(verifying);
     h.update(&pq.kem);
     h.update(&pq.sig);
+    h.update(pq.slh.as_deref().unwrap_or_default());
     let digest = h.finalize();
     let n = u128::from_le_bytes(digest.as_bytes()[..16].try_into().unwrap()) % 10u128.pow(20);
     let s = format!("{n:020}");
@@ -179,8 +188,15 @@ impl DevicePublic {
         Signature::from_slice(signature).is_ok_and(|s| self.verifying.verify(message, &s).is_ok())
     }
 
-    /// `qrsend-id:1:<age recipient>:<ed25519 base64url>:<name>`, or with
-    /// post-quantum keys `qrsend-id:2:<all four keys, base64url>:<name>`.
+    /// Which keys the device has beside the older ones, if any.
+    pub fn level(&self) -> Option<Level> {
+        self.pq.as_ref().map(PqPublic::level)
+    }
+
+    /// `qrsend-id:1:<age recipient>:<ed25519 base64url>:<name>`; with the
+    /// earlier post-quantum keys `qrsend-id:2:<all four keys,
+    /// base64url>:<name>`, with the strongest `qrsend-id:3:<all five
+    /// keys>:<name>`.
     pub fn to_id_string(&self) -> String {
         match &self.pq {
             Some(pq) => {
@@ -188,7 +204,11 @@ impl DevicePublic {
                 keys.extend_from_slice(&self.verifying.to_bytes());
                 keys.extend_from_slice(&pq.to_bytes());
                 format!(
-                    "{ID_PREFIX_PQ}{}:{}",
+                    "{}{}:{}",
+                    match pq.level() {
+                        Level::Earlier => ID_PREFIX_PQ,
+                        Level::Strongest => ID_PREFIX_STRONG,
+                    },
                     URL_SAFE_NO_PAD.encode(keys),
                     percent_encode(&self.name)
                 )
@@ -204,12 +224,18 @@ impl DevicePublic {
 
     pub fn parse(id: &str) -> Result<DevicePublic, CryptoError> {
         let id = id.trim();
-        if let Some(rest) = id.strip_prefix(ID_PREFIX_PQ) {
+        let pq = [
+            (ID_PREFIX_PQ, Level::Earlier),
+            (ID_PREFIX_STRONG, Level::Strongest),
+        ]
+        .into_iter()
+        .find_map(|(prefix, level)| Some((id.strip_prefix(prefix)?, level)));
+        if let Some((rest, level)) = pq {
             let (keys, name) = rest.split_once(':').ok_or(CryptoError::BadId("bad keys"))?;
             let keys = URL_SAFE_NO_PAD
                 .decode(keys)
                 .map_err(|_| CryptoError::BadId("bad keys"))?;
-            if keys.len() != 64 + pq::KEM_PUBLIC + pq::SIG_PUBLIC {
+            if keys.len() != 64 + pq_public_len(level) {
                 return Err(CryptoError::BadId("bad keys"));
             }
             let name = percent_decode(name).ok_or(CryptoError::BadId("bad name"))?;
@@ -251,8 +277,18 @@ impl DevicePublic {
     }
 }
 
-/// The first byte of an ID in bytes (see [`DevicePublic::to_bytes`]).
+/// The first byte of an ID in bytes (see [`DevicePublic::to_bytes`]): with
+/// the earlier post-quantum keys, with the strongest.
 const ID_BYTES_PQ: u8 = 2;
+const ID_BYTES_STRONG: u8 = 3;
+
+/// Bytes of the post-quantum public keys of `level`.
+fn pq_public_len(level: Level) -> usize {
+    match level {
+        Level::Earlier => pq::KEM_PUBLIC + pq::SIG_PUBLIC,
+        Level::Strongest => pq::KEM_PUBLIC_STRONG + pq::SIG_PUBLIC_STRONG + pq::SLH_PUBLIC,
+    }
+}
 
 impl DevicePublic {
     /// The ID of a device with post-quantum keys as bytes: what its codes
@@ -262,7 +298,10 @@ impl DevicePublic {
     /// whose ID is short enough to be shown as text.
     pub fn to_bytes(&self) -> Option<Vec<u8>> {
         let pq = self.pq.as_ref()?;
-        let mut out = vec![ID_BYTES_PQ];
+        let mut out = vec![match pq.level() {
+            Level::Earlier => ID_BYTES_PQ,
+            Level::Strongest => ID_BYTES_STRONG,
+        }];
         out.extend_from_slice(&self.x25519());
         out.extend_from_slice(&self.verifying.to_bytes());
         out.extend_from_slice(&pq.to_bytes());
@@ -273,8 +312,13 @@ impl DevicePublic {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<DevicePublic, CryptoError> {
-        let keys = 64 + pq::KEM_PUBLIC + pq::SIG_PUBLIC;
-        if bytes.first() != Some(&ID_BYTES_PQ) || bytes.len() < 1 + keys + 4 {
+        let keys = 64
+            + match bytes.first() {
+                Some(&ID_BYTES_PQ) => pq_public_len(Level::Earlier),
+                Some(&ID_BYTES_STRONG) => pq_public_len(Level::Strongest),
+                _ => return Err(CryptoError::BadId("bad keys")),
+            };
+        if bytes.len() < 1 + keys + 4 {
             return Err(CryptoError::BadId("bad keys"));
         }
         let (bytes, check) = bytes.split_at(bytes.len() - 4);
@@ -327,9 +371,13 @@ impl std::fmt::Debug for OneTimeKey {
 }
 
 impl OneTimeKey {
-    /// A marker, the owner, the key, and four bytes of BLAKE3 over those.
+    /// A marker (1: ML-KEM-768, 2: ML-KEM-1024), the owner, the key, and
+    /// four bytes of BLAKE3 over those.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = vec![1u8];
+        let mut out = vec![match self.public.level() {
+            Level::Earlier => 1u8,
+            Level::Strongest => 2,
+        }];
         out.extend_from_slice(&self.owner);
         out.extend_from_slice(&self.public.to_bytes());
         let check = blake3::hash(&out);
@@ -339,7 +387,12 @@ impl OneTimeKey {
 
     pub fn from_bytes(bytes: &[u8]) -> Result<OneTimeKey, CryptoError> {
         let bad = CryptoError::BadId("not a one-time key");
-        if bytes.len() != 1 + 8 + pq::ONCE_PUBLIC + 4 || bytes[0] != 1 {
+        let key = match bytes.first() {
+            Some(1) => pq::ONCE_PUBLIC,
+            Some(2) => pq::ONCE_PUBLIC_STRONG,
+            _ => return Err(bad),
+        };
+        if bytes.len() != 1 + 8 + key + 4 {
             return Err(bad);
         }
         let (bytes, check) = bytes.split_at(bytes.len() - 4);
@@ -490,8 +543,10 @@ pub struct DeviceIdentity {
     /// it is [upgraded](DeviceIdentity::upgrade)), and what opens hybrid
     /// stanzas with them.
     pq: Option<(PqSecret, HybridIdentity)>,
-    /// Open only what was encrypted with both schemes (see `require_pq`).
+    /// Open only what was encrypted with both schemes (see `require_pq`),
+    /// and with the strongest keys only (see `require_strongest`).
     pq_only: bool,
+    strongest_only: bool,
 }
 
 /// The raw secret of an age X25519 identity.
@@ -511,6 +566,7 @@ impl DeviceIdentity {
             signing: SigningKey::from_bytes(&seed),
             pq: None,
             pq_only: false,
+            strongest_only: false,
         };
         identity.upgrade()?;
         Ok(identity)
@@ -521,20 +577,40 @@ impl DeviceIdentity {
         self.pq = Some((secret, hybrid));
     }
 
-    /// Gives an identity made before them its post-quantum keys. The keys
-    /// it has stay as they are: devices that know it go on as before, and
-    /// use the new keys once they are given the new ID. False: it had them.
+    /// Gives an identity made before them its post-quantum keys, or the
+    /// strongest ones to one that has the earlier ones. The keys it has stay
+    /// as they are: devices that know it go on as before, and use the new
+    /// keys once they are given the new ID. False: it had them.
     pub fn upgrade(&mut self) -> Result<bool, CryptoError> {
-        if self.pq.is_some() {
-            return Ok(false);
-        }
-        let secret = PqSecret::generate().map_err(|e| io::Error::other(e.to_string()))?;
+        let failed = |e: getrandom::Error| io::Error::other(e.to_string());
+        let secret = match &self.pq {
+            Some((secret, _)) if secret.level() == Level::Strongest => return Ok(false),
+            Some((secret, _)) => {
+                let mut secret = secret.clone();
+                secret.strengthen().map_err(failed)?;
+                secret
+            }
+            None => PqSecret::generate().map_err(failed)?,
+        };
+        let once = self
+            .pq
+            .take()
+            .map(|(_, hybrid)| hybrid.once)
+            .unwrap_or_default();
         self.with_pq(secret);
+        for o in once {
+            self.hold_once(o);
+        }
         Ok(true)
     }
 
     pub fn has_pq(&self) -> bool {
         self.pq.is_some()
+    }
+
+    /// Which keys it has beside the older ones, if any.
+    pub fn level(&self) -> Option<Level> {
+        self.pq.as_ref().map(|(secret, _)| secret.level())
     }
 
     /// A new one-time key for a transfer to come: the secret half, to be
@@ -564,6 +640,13 @@ impl DeviceIdentity {
         self.pq_only = true;
     }
 
+    /// From now on this identity opens only what was encrypted to its
+    /// strongest keys (and so with both schemes).
+    pub fn require_strongest(&mut self) {
+        self.pq_only = true;
+        self.strongest_only = true;
+    }
+
     pub fn public(&self) -> DevicePublic {
         DevicePublic {
             name: self.name.clone(),
@@ -574,6 +657,17 @@ impl DeviceIdentity {
         }
     }
 
+    /// The device as versions from 0.1.11 to 0.1.18 can take it: with its
+    /// earlier post-quantum keys (which it goes on opening and signing for).
+    /// None without post-quantum keys.
+    pub fn earlier_public(&self) -> Option<DevicePublic> {
+        let (secret, _) = self.pq.as_ref()?;
+        Some(DevicePublic {
+            pq: Some(secret.earlier_public()),
+            ..self.public()
+        })
+    }
+
     pub fn to_secret_string(&self) -> String {
         let mut text = format!(
             "{SECRET_HEADER}\nname={}\nx25519={}\ned25519={}\n",
@@ -582,11 +676,16 @@ impl DeviceIdentity {
             URL_SAFE_NO_PAD.encode(self.signing.to_bytes())
         );
         if let Some((secret, _)) = &self.pq {
+            // (The seeds of ML-KEM-768 and ML-DSA-65 are those of
+            // ML-KEM-1024 and ML-DSA-87 as well: the names are from before.)
             text.push_str(&format!(
                 "mlkem768={}\nmldsa65={}\n",
                 URL_SAFE_NO_PAD.encode(secret.kem_seed),
                 URL_SAFE_NO_PAD.encode(secret.sig_seed)
             ));
+            if let Some(seed) = &secret.slh_seed {
+                text.push_str(&format!("slhdsa={}\n", URL_SAFE_NO_PAD.encode(seed)));
+            }
         }
         text
     }
@@ -596,7 +695,7 @@ impl DeviceIdentity {
             URL_SAFE_NO_PAD.decode(v).ok()?.try_into().ok()
         }
         let (mut name, mut x, mut ed) = (None, None, None);
-        let (mut kem, mut sig) = (None, None);
+        let (mut kem, mut sig, mut slh) = (None, None, None);
         for line in text
             .lines()
             .map(str::trim)
@@ -618,6 +717,12 @@ impl DeviceIdentity {
                             .ok_or(CryptoError::BadIdentity("bad ML-DSA key"))?,
                     )
                 }
+                Some(("slhdsa", v)) => {
+                    slh = Some(
+                        bytes::<{ pq::SLH_SEED }>(v)
+                            .ok_or(CryptoError::BadIdentity("bad SLH-DSA key"))?,
+                    )
+                }
                 _ => return Err(CryptoError::BadIdentity("unknown line")),
             }
         }
@@ -627,10 +732,15 @@ impl DeviceIdentity {
             signing: ed.ok_or(CryptoError::BadIdentity("missing ed25519 key"))?,
             pq: None,
             pq_only: false,
+            strongest_only: false,
         };
         match (kem, sig) {
-            (Some(kem_seed), Some(sig_seed)) => identity.with_pq(PqSecret { kem_seed, sig_seed }),
-            (None, None) => {}
+            (Some(kem_seed), Some(sig_seed)) => identity.with_pq(PqSecret {
+                kem_seed,
+                sig_seed,
+                slh_seed: slh,
+            }),
+            (None, None) if slh.is_none() => {}
             // (Half of them is a damaged file, not an older one.)
             _ => {
                 return Err(CryptoError::BadIdentity(
@@ -641,8 +751,9 @@ impl DeviceIdentity {
         Ok(identity)
     }
 
-    /// Signs a meta envelope: with Ed25519, and with ML-DSA as well by an
-    /// identity that has post-quantum keys. Always both then: a receiver
+    /// Signs a meta envelope: with Ed25519, and with its post-quantum keys as
+    /// well by an identity that has them (ML-DSA-65; with the strongest keys
+    /// ML-DSA-65, ML-DSA-87 and SLH-DSA). Always all of them: a receiver
     /// that knows those keys takes nothing less (see [`OpenedMeta::check`]).
     pub fn sign_meta(&self, session_id: u32, manifest_z: &[u8]) -> MetaSignature {
         let message = signed_message(session_id, manifest_z);
@@ -684,6 +795,9 @@ impl age::Identity for DeviceIdentity {
         &self,
         stanza: &age_core::format::Stanza,
     ) -> Option<Result<age_core::format::FileKey, age::DecryptError>> {
+        if self.strongest_only && pq::stanza_level(stanza) != Some(Level::Strongest) {
+            return None;
+        }
         if let Some((_, hybrid)) = &self.pq
             && let Some(opened) = hybrid.unwrap_stanza(stanza)
         {
@@ -789,7 +903,8 @@ pub enum Protection {
     /// what was recorded before (forward secrecy).
     ForwardSecret,
     /// Every receiver's key is wrapped with both schemes: X25519 and
-    /// ML-KEM. It holds against a quantum computer as well.
+    /// ML-KEM. It holds against a quantum computer as well. (With which
+    /// ML-KEM: see [`earlier_keys`].)
     PostQuantum,
     /// At least one receiver's key is wrapped with X25519 alone, and
     /// whoever breaks that reads the transfer: all of it, since there is
@@ -817,6 +932,23 @@ impl Protection {
             Protection::Older => "older",
         }
     }
+
+    /// Whether a transfer to `recipients` would take the earlier
+    /// post-quantum keys of any (ML-KEM-768: a device known by the ID it
+    /// showed with 0.1.11 to 0.1.18), or a one-time key of that size.
+    pub fn earlier(recipients: &[DevicePublic]) -> bool {
+        recipients.iter().any(|r| {
+            r.level() == Some(Level::Earlier)
+                || r.once.as_ref().is_some_and(|o| o.level() == Level::Earlier)
+        })
+    }
+}
+
+/// Whether any receiver's key in an age file is wrapped with the earlier
+/// post-quantum keys (ML-KEM-768) rather than the strongest (ML-KEM-1024),
+/// going by the header alone. (Older stanzas count for [`protection`].)
+pub fn earlier_keys(age_bytes: &[u8]) -> bool {
+    stanzas(age_bytes).is_ok_and(|seen| seen.earlier > 0)
 }
 
 /// What protects an age file, going by the stanzas of its header (which is
@@ -844,6 +976,9 @@ struct Stanzas {
     once: Vec<[u8; 8]>,
     /// Those made with both schemes.
     hybrid: usize,
+    /// Of those of the two kinds above, those made with ML-KEM-768 (for
+    /// either the lasting or the one-time key).
+    earlier: usize,
     /// Anything else (X25519 alone, as a rule).
     other: usize,
 }
@@ -857,9 +992,14 @@ fn stanzas(age_bytes: &[u8]) -> Result<Stanzas, CryptoError> {
         ) -> Option<Result<age_core::format::FileKey, age::DecryptError>> {
             let mut seen = self.0.borrow_mut();
             // (Stanzas put in to keep readers tolerant count for nothing.)
+            if pq::stanza_level(stanza) == Some(Level::Earlier)
+                || pq::stanza_once_level(stanza) == Some(Level::Earlier)
+            {
+                seen.earlier += 1;
+            }
             if let Some(id) = pq::stanza_once(stanza) {
                 seen.once.push(id);
-            } else if stanza.tag == pq::STANZA_TAG {
+            } else if pq::stanza_level(stanza).is_some() {
                 seen.hybrid += 1;
             } else if !stanza.tag.ends_with("-grease") {
                 seen.other += 1;
@@ -1271,7 +1411,8 @@ mod tests {
         assert!(me.has_pq());
         let public = me.public();
         let id = public.to_id_string();
-        assert!(id.starts_with("qrsend-id:2:"), "{id}");
+        assert!(id.starts_with("qrsend-id:3:"), "{id}");
+        assert_eq!(public.level(), Some(Level::Strongest));
         assert_eq!(DevicePublic::parse(&id).unwrap(), public);
         assert_eq!(DevicePublic::parse(&id).unwrap().name, "Mac — 仕事");
         // Five groups of four digits, over all the keys.
@@ -1282,11 +1423,24 @@ mod tests {
         let classic = public.classic().to_id_string();
         assert!(classic.starts_with("qrsend-id:1:"));
         assert_eq!(DevicePublic::parse(&classic).unwrap(), public.classic());
-        // Cut short or changed, it is no ID.
+        // With the earlier post-quantum keys: what 0.1.11 to 0.1.18 read.
+        let earlier = me.earlier_public().unwrap();
+        let earlier_id = earlier.to_id_string();
+        assert!(earlier_id.starts_with("qrsend-id:2:"), "{earlier_id}");
+        assert_eq!(earlier.level(), Some(Level::Earlier));
+        assert_eq!(DevicePublic::parse(&earlier_id).unwrap(), earlier);
+        assert_eq!(earlier.classic(), public.classic());
+        assert_ne!(earlier.fingerprint(), public.fingerprint());
+        assert_eq!(earlier.fingerprint().len(), 24);
+        // Cut short or changed, it is no ID; nor are the keys of one kind
+        // under the name of the other.
         assert!(DevicePublic::parse(&id[..id.len() - 40]).is_err());
-        assert!(DevicePublic::parse(&id.replace("qrsend-id:2:", "qrsend-id:2:AAAA")).is_err());
+        assert!(DevicePublic::parse(&id.replace("qrsend-id:3:", "qrsend-id:3:AAAA")).is_err());
+        assert!(DevicePublic::parse(&id.replace("qrsend-id:3:", "qrsend-id:2:")).is_err());
+        assert!(DevicePublic::parse(&earlier_id.replace("qrsend-id:2:", "qrsend-id:3:")).is_err());
         assert!(DevicePublic::parse("qrsend-id:2:").is_err());
         assert!(DevicePublic::parse("qrsend-id:3:x:y").is_err());
+        assert!(DevicePublic::parse("qrsend-id:4:x:y").is_err());
     }
 
     #[test]
@@ -1296,7 +1450,11 @@ mod tests {
         let text: String = new
             .to_secret_string()
             .lines()
-            .filter(|l| !l.starts_with("mlkem768=") && !l.starts_with("mldsa65="))
+            .filter(|l| {
+                !["mlkem768=", "mldsa65=", "slhdsa="]
+                    .iter()
+                    .any(|k| l.starts_with(k))
+            })
             .map(|l| format!("{l}\n"))
             .collect();
         let mut old = DeviceIdentity::parse(&text).unwrap();
@@ -1305,17 +1463,73 @@ mod tests {
         assert!(old.upgrade().unwrap());
         assert!(!old.upgrade().unwrap());
         assert_eq!(old.public().classic(), new.public().classic());
+        assert_eq!(old.level(), Some(Level::Strongest));
         // Written and read again, the keys are the same.
         let again = DeviceIdentity::parse(&old.to_secret_string()).unwrap();
         assert_eq!(again.public(), old.public());
-        // One of the two new keys without the other is a damaged file.
-        let half: String = old
+        // One of the two new keys without the other is a damaged file, and
+        // so is the SLH-DSA key without them.
+        for missing in [&["mldsa65="][..], &["mlkem768=", "mldsa65="]] {
+            let half: String = old
+                .to_secret_string()
+                .lines()
+                .filter(|l| !missing.iter().any(|m| l.starts_with(m)))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            assert!(DeviceIdentity::parse(&half).is_err(), "{missing:?}");
+        }
+    }
+
+    /// An identity from 0.1.11 to 0.1.18 (the earlier post-quantum keys) is
+    /// given the strongest keys and keeps the earlier ones: whoever knows
+    /// its earlier ID goes on as before.
+    #[test]
+    fn an_identity_with_the_earlier_keys_is_given_the_strongest_and_keeps_them() {
+        let new = DeviceIdentity::generate("d").unwrap();
+        let text: String = new
             .to_secret_string()
             .lines()
-            .filter(|l| !l.starts_with("mldsa65="))
+            .filter(|l| !l.starts_with("slhdsa="))
             .map(|l| format!("{l}\n"))
             .collect();
-        assert!(DeviceIdentity::parse(&half).is_err());
+        let mut old = DeviceIdentity::parse(&text).unwrap();
+        assert_eq!(old.level(), Some(Level::Earlier));
+        let before = old.public();
+        assert_eq!(before, new.earlier_public().unwrap());
+        // What was encrypted to it then, and a one-time key it holds.
+        let (once, shown) = old.new_once().unwrap();
+        old.hold_once(once);
+        let to_earlier = encrypt(b"then", std::slice::from_ref(&before)).unwrap();
+        let to_once = encrypt(b"once", &[before.clone().with_once(&shown).unwrap()]).unwrap();
+        assert!(earlier_keys(&to_earlier));
+
+        assert!(old.upgrade().unwrap());
+        assert!(!old.upgrade().unwrap());
+        assert_eq!(old.level(), Some(Level::Strongest));
+        assert_eq!(old.earlier_public().unwrap(), before);
+        assert_eq!(old.public().classic(), before.classic());
+        assert_eq!(decrypt(&to_earlier, old.as_age(), 100).unwrap(), b"then");
+        assert_eq!(decrypt(&to_once, old.as_age(), 100).unwrap(), b"once");
+        let to_strongest = encrypt(b"now", &[old.public()]).unwrap();
+        assert!(!earlier_keys(&to_strongest));
+        assert_eq!(decrypt(&to_strongest, old.as_age(), 100).unwrap(), b"now");
+        let again = DeviceIdentity::parse(&old.to_secret_string()).unwrap();
+        assert_eq!(again.public(), old.public());
+
+        // Asked to take the strongest keys only: what came to the earlier
+        // ones is, to it, not for this device.
+        let mut strict = DeviceIdentity::parse(&old.to_secret_string()).unwrap();
+        strict.require_strongest();
+        assert!(matches!(
+            decrypt(&to_earlier, strict.as_age(), 100),
+            Err(CryptoError::NotForUs)
+        ));
+        assert_eq!(
+            decrypt(&to_strongest, strict.as_age(), 100).unwrap(),
+            b"now"
+        );
+        assert!(Protection::earlier(&[before]));
+        assert!(!Protection::earlier(&[old.public()]));
     }
 
     #[test]
@@ -1330,7 +1544,11 @@ mod tests {
         let text: String = bob
             .to_secret_string()
             .lines()
-            .filter(|l| !l.starts_with("mlkem768=") && !l.starts_with("mldsa65="))
+            .filter(|l| {
+                !["mlkem768=", "mldsa65=", "slhdsa="]
+                    .iter()
+                    .any(|k| l.starts_with(k))
+            })
             .map(|l| format!("{l}\n"))
             .collect();
         let bob_before = DeviceIdentity::parse(&text).unwrap();
@@ -1385,13 +1603,15 @@ mod tests {
         let signature = alice.sign_meta(session, &envelope.manifest_z);
         assert_eq!(
             signature.pq.as_ref().map(Vec::len),
-            Some(crate::pq::SIGNATURE)
+            Some(crate::pq::SIGNATURES_STRONG)
         );
         envelope.signature = Some(signature.clone());
         let opened = open_meta(&envelope.encode(), session, false, None).unwrap();
-        // Known with all its keys, known with the older ones only, and
-        // another device altogether.
+        // Known with all its keys, with the earlier post-quantum keys, with
+        // the older ones only, and another device altogether.
+        let earlier = alice.earlier_public().unwrap();
         assert_eq!(opened.check(&alice.public()), Signed::Yes);
+        assert_eq!(opened.check(&earlier), Signed::Yes);
         assert_eq!(opened.check(&alice.public().classic()), Signed::Yes);
         let other = DeviceIdentity::generate("other").unwrap();
         assert_eq!(opened.check(&other.public()), Signed::No);
@@ -1401,15 +1621,57 @@ mod tests {
         // whoever knows her post-quantum key.
         let mut classic_only = signature.clone();
         classic_only.pq = None;
+        envelope.signature = Some(classic_only);
+        let opened = open_meta(&envelope.encode(), session, false, None).unwrap();
+        assert_eq!(opened.check(&alice.public()), Signed::Downgraded);
+        assert_eq!(opened.check(&earlier), Signed::Downgraded);
+        // (Whoever knows only her older keys cannot tell.)
+        assert_eq!(opened.check(&alice.public().classic()), Signed::Yes);
+        // The ML-DSA-65 signature wrong: not alice to whoever knows her
+        // earlier keys (to whoever knows the strongest, it is not hers to
+        // check: those are signed for by the two after it).
         let mut wrong = signature.clone();
         wrong.pq.as_mut().unwrap()[10] ^= 1;
-        for forged in [classic_only, wrong] {
+        envelope.signature = Some(wrong);
+        let opened = open_meta(&envelope.encode(), session, false, None).unwrap();
+        assert_eq!(opened.check(&earlier), Signed::Downgraded);
+        assert_eq!(opened.check(&alice.public()), Signed::Yes);
+        // With the earlier signature alone (what someone who broke the
+        // strongest keys' schemes but not ML-DSA-65 could not make, and
+        // what someone who broke ML-DSA-65 would send), or with either of
+        // the strongest ones wrong: not alice, to whoever knows her
+        // strongest keys.
+        let mut earlier_only = signature.clone();
+        earlier_only
+            .pq
+            .as_mut()
+            .unwrap()
+            .truncate(crate::pq::SIGNATURE);
+        let mut wrong_slh = signature.clone();
+        let last = crate::pq::SIGNATURES_STRONG - 10;
+        wrong_slh.pq.as_mut().unwrap()[last] ^= 1;
+        let mut wrong_87 = signature.clone();
+        wrong_87.pq.as_mut().unwrap()[crate::pq::SIGNATURE + 10] ^= 1;
+        for forged in [earlier_only, wrong_slh, wrong_87] {
             envelope.signature = Some(forged);
             let opened = open_meta(&envelope.encode(), session, false, None).unwrap();
             assert_eq!(opened.check(&alice.public()), Signed::Downgraded);
-            // (Whoever knows only her older keys cannot tell.)
-            assert_eq!(opened.check(&alice.public().classic()), Signed::Yes);
+            assert_eq!(opened.check(&earlier), Signed::Yes);
         }
+        // An identity with the earlier keys signs as 0.1.11 to 0.1.18 did.
+        let text: String = alice
+            .to_secret_string()
+            .lines()
+            .filter(|l| !l.starts_with("slhdsa="))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let before = DeviceIdentity::parse(&text).unwrap();
+        let old = before.sign_meta(session, &envelope.manifest_z);
+        assert_eq!(old.pq.as_ref().map(Vec::len), Some(crate::pq::SIGNATURE));
+        envelope.signature = Some(old);
+        let opened = open_meta(&envelope.encode(), session, false, None).unwrap();
+        assert_eq!(opened.check(&earlier), Signed::Yes);
+        assert_eq!(opened.check(&alice.public()), Signed::Downgraded);
         // The Ed25519 half is checked as ever.
         let mut bad = signature;
         bad.signature[0] ^= 1;
@@ -1424,7 +1686,7 @@ mod tests {
     fn an_id_is_put_together_from_its_codes_in_any_order() {
         let public = DeviceIdentity::generate("phone 📱").unwrap().public();
         let codes = public.id_codes(600).unwrap();
-        assert!((8..=10).contains(&codes.len()), "{}", codes.len());
+        assert!((11..=13).contains(&codes.len()), "{}", codes.len());
         assert!(codes.iter().all(|c| c.len() <= 600));
         let mut reader = IdReader::default();
         // Out of order, with repeats, and with other codes in between.
@@ -1449,6 +1711,19 @@ mod tests {
             reader.add(&public.to_id_string()),
             IdRead::Whole(Box::new(public.clone()))
         );
+        // The earlier keys go by codes as well, fewer.
+        let earlier = DeviceIdentity::generate("e")
+            .unwrap()
+            .earlier_public()
+            .unwrap();
+        let mut reader = IdReader::default();
+        let mut got = None;
+        for code in earlier.id_codes(600).unwrap() {
+            if let IdRead::Whole(device) = reader.add(&code) {
+                got = Some(*device);
+            }
+        }
+        assert_eq!(got, Some(earlier));
         let classic = public.classic().id_codes(600).unwrap();
         assert_eq!(classic, [public.classic().to_id_string()]);
         assert_eq!(
@@ -1479,14 +1754,14 @@ mod tests {
         // As text and as codes, it reads back; damaged, it does not.
         let text = shown.to_text();
         assert!(
-            text.starts_with("QSK1-") && text.len() < 1900,
+            text.starts_with("QSK1-") && text.len() < 2500,
             "{}",
             text.len()
         );
         assert_eq!(OneTimeKey::from_text(&text).unwrap(), shown);
         assert!(OneTimeKey::from_text(&text[..text.len() - 3]).is_err());
         let codes = shown.codes(600).unwrap();
-        assert!((3..=4).contains(&codes.len()), "{}", codes.len());
+        assert!((4..=5).contains(&codes.len()), "{}", codes.len());
         let mut reader = OneTimeReader::default();
         let mut got = None;
         for code in codes.iter().rev() {

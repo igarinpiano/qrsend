@@ -16,9 +16,11 @@ export interface Trusted extends DeviceInfo {
 
 export async function trustedDevices(): Promise<Trusted[]> {
   const list = (await db.get<Trusted[]>("kv", "devices")) ?? [];
-  // (Records from before post-quantum keys do not say what kind they are.)
-  if (list.some((d) => d.classic === undefined)) await ready();
-  return list.map((d) => (d.classic === undefined ? { ...d, ...(parseDeviceId(d.id) as DeviceInfo), name: d.name } : d));
+  // (Records from before post-quantum keys do not say what kind they are, nor those from before the strongest ones
+  // whether they hold them.)
+  const unsaid = (d: Trusted) => d.classic === undefined || d.strongest === undefined;
+  if (list.some(unsaid)) await ready();
+  return list.map((d) => (unsaid(d) ? { ...d, ...(parseDeviceId(d.id) as DeviceInfo), name: d.name } : d));
 }
 
 export async function inspect(idString: string): Promise<DeviceInfo> {
@@ -26,9 +28,13 @@ export async function inspect(idString: string): Promise<DeviceInfo> {
   return parseDeviceId(idString.trim()) as DeviceInfo;
 }
 
+/** 0: older keys only; 1: the earlier post-quantum keys (ML-KEM-768, ML-DSA-65); 2: the strongest. */
+const strength = (d: DeviceInfo) => (!d.pq ? 0 : d.strongest ? 2 : 1);
+
 /**
- * Trusts a device. One that is trusted with its older keys only and now shows its ID with post-quantum keys is not
- * added a second time: its record takes the new keys (and keeps what else is known of it). Returns "upgraded" then.
+ * Trusts a device. One that is trusted with weaker keys (its older keys only, or the earlier post-quantum ones) and now
+ * shows its ID with stronger keys is not added a second time: its record takes the new keys (and keeps what else is
+ * known of it). Returns "upgraded" then.
  */
 export async function trust(info: DeviceInfo, name: string): Promise<"added" | "upgraded"> {
   const list = await trustedDevices();
@@ -38,10 +44,11 @@ export async function trust(info: DeviceInfo, name: string): Promise<"added" | "
   const known = list.find((d) => sameDevice(d.id, info.id, true));
   if (known) {
     if (sameDevice(known.id, info.id, false)) throw new Error("This device is already trusted.");
-    if (known.pq && !info.pq) {
-      throw new Error(`This device is already trusted as “${known.name}”, with post-quantum keys; this is its older ID.`);
+    if (strength(known) > strength(info)) {
+      const keys = known.strongest ? "its strongest post-quantum keys" : "post-quantum keys";
+      throw new Error(`This device is already trusted as “${known.name}”, with ${keys}; this is its ID from before them.`);
     }
-    if (known.pq && info.pq) {
+    if (strength(known) === strength(info)) {
       throw new Error(
         `“${known.name}” is trusted with other post-quantum keys than this ID shows. If the device made itself new keys, remove it first; if not, this is not its ID.`,
       );

@@ -157,6 +157,7 @@ async function sendStart(req: SendRequest): Promise<SendStarted> {
       summary: string;
       encrypted: boolean;
       protection?: "fs" | "pq" | "older";
+      earlier: boolean;
     };
     job.free();
 
@@ -194,6 +195,7 @@ async function sendStart(req: SendRequest): Promise<SendStarted> {
       codesPerPass: session.framesPerPass,
       encrypted: info.encrypted,
       protection: info.protection ?? "none",
+      earlierKeys: info.earlier,
       signed: !!me,
       recipients: req.recipients.length,
       storage: store.persistent ? "opfs" : "memory",
@@ -204,6 +206,7 @@ async function sendStart(req: SendRequest): Promise<SendStarted> {
       wireBytes: info.bodyLen + info.metaLen,
       encrypted: info.encrypted,
       protection: info.protection ?? undefined,
+      earlier: info.earlier,
       recipients: req.recipients,
       resumed,
       signed: !!me,
@@ -498,8 +501,10 @@ async function extract(s: RecvSession): Promise<RecvResult | undefined> {
       sender: info.sender,
       sender_name: info.sender_name,
       sender_pq: info.sender_pq,
+      sender_strongest: info.sender_strongest,
       encrypted: info.encrypted,
       protection: info.protection,
+      protection_earlier: info.protection_earlier,
     };
     rec.entries = kind === "files" ? entries : undefined;
     rec.textSize = textSize;

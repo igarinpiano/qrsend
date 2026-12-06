@@ -8,6 +8,7 @@ use clap::{Args, Subcommand};
 use std::time::{Duration, Instant};
 
 use qrsend_core::crypto::{DevicePublic, IdRead, IdReader};
+use qrsend_core::pq::Level;
 use qrsend_core::qr::{self, Ec, QrMatrix, QrParams};
 
 use crate::display::terminal;
@@ -34,6 +35,11 @@ pub struct IdArgs {
     /// given this ID is encrypted the older way
     #[arg(long)]
     pub classic: bool,
+    /// Show the ID as versions 0.1.11 to 0.1.18 understand it: with the
+    /// earlier post-quantum keys (ML-KEM-768, ML-DSA-65) instead of the
+    /// strongest
+    #[arg(long, conflicts_with = "classic")]
+    pub earlier: bool,
 }
 
 #[derive(Subcommand)]
@@ -171,15 +177,30 @@ pub(crate) fn show_codes(what: &str, codes: &[QrMatrix]) -> Result<()> {
     Ok(())
 }
 
+/// What keys a device ID holds, in the words `qrsend id` uses.
+fn keys_word(public: &DevicePublic) -> &'static str {
+    match public.level() {
+        Some(Level::Strongest) => {
+            "post-quantum, the strongest (X25519 + ML-KEM-1024; Ed25519 + ML-DSA-87 + \
+             SLH-DSA-SHA2-256s)"
+        }
+        Some(Level::Earlier) => {
+            "post-quantum, the earlier keys (X25519 + ML-KEM-768, Ed25519 + ML-DSA-65)"
+        }
+        None => "OLDER ONLY (X25519, Ed25519)",
+    }
+}
+
 pub fn id(args: IdArgs) -> Result<()> {
     let (mut me, created) = identity::load_or_create(args.name.as_deref())?;
     if let Some(name) = args.rename {
         me.name = name;
         identity::save(&me)?;
     }
-    let public = match args.classic {
-        true => me.public().classic(),
-        false => me.public(),
+    let public = match (args.classic, args.earlier) {
+        (true, _) => me.public().classic(),
+        (_, true) => me.earlier_public().unwrap_or_else(|| me.public()),
+        _ => me.public(),
     };
     let id = public.to_id_string();
     if created {
@@ -187,13 +208,7 @@ pub fn id(args: IdArgs) -> Result<()> {
     }
     println!("Device:      {}", public.name);
     println!("Fingerprint: {}", public.fingerprint());
-    println!(
-        "Keys:        {}",
-        match public.pq {
-            Some(_) => "post-quantum (X25519 + ML-KEM-768, Ed25519 + ML-DSA-65)",
-            None => "OLDER ONLY (X25519, Ed25519)",
-        }
-    );
+    println!("Keys:        {}", keys_word(&public));
     println!("ID:          {id}");
     // One code of text for the older kind of ID; several for one with
     // post-quantum keys, which is some 3 kB of keys.
@@ -234,6 +249,13 @@ pub fn id(args: IdArgs) -> Result<()> {
             "WARNING: this is the ID for versions before post-quantum keys. What a device given \
              this ID sends here is encrypted the older way only (no protection against a quantum \
              computer). Whatever can read the full ID (`qrsend id`) should be given that one."
+        );
+    }
+    if args.earlier && me.level() == Some(Level::Strongest) {
+        eprintln!(
+            "Note: this is the ID for versions 0.1.11 to 0.1.18, with the earlier post-quantum \
+             keys (ML-KEM-768, ML-DSA-65). Whatever can read the full ID (`qrsend id`) should be \
+             given that one."
         );
     }
     if codes.len() > 1 && on_terminal {
@@ -306,8 +328,11 @@ pub fn devices(cmd: DevicesCmd) -> Result<()> {
                     "{:<24} {}{}",
                     util::printable(&d.name),
                     public.fingerprint(),
-                    match public.pq {
-                        Some(_) => "  post-quantum keys",
+                    match public.level() {
+                        Some(Level::Strongest) => "  post-quantum keys",
+                        Some(Level::Earlier) => {
+                            "  earlier post-quantum keys (add its ID again for the strongest)"
+                        }
                         None => "  OLDER KEYS ONLY: no post-quantum protection (add its ID again)",
                     }
                 );
@@ -337,12 +362,18 @@ pub fn devices(cmd: DevicesCmd) -> Result<()> {
                     bail!("not added");
                 }
             }
-            if public.pq.is_none() {
-                eprintln!(
+            match public.level() {
+                None => eprintln!(
                     "WARNING: this is an ID without post-quantum keys: what is sent to this \
                      device will be encrypted the older way only, and its signature checked the \
                      older way only. (A device on a current version shows the full ID.)"
-                );
+                ),
+                Some(Level::Earlier) => eprintln!(
+                    "Note: this ID has the earlier post-quantum keys (ML-KEM-768, ML-DSA-65), \
+                     from a version before the strongest ones. A device on a current version \
+                     shows the full ID."
+                ),
+                Some(Level::Strongest) => {}
             }
             match identity::add_device(&public, name.as_deref())? {
                 Added::New(t) => println!(
@@ -351,8 +382,12 @@ pub fn devices(cmd: DevicesCmd) -> Result<()> {
                     t.name
                 ),
                 Added::Upgraded(t) => println!(
-                    "{} was trusted already; it now has post-quantum keys here as well.",
-                    util::printable(&t.name)
+                    "{} was trusted already; it now has {} here as well.",
+                    util::printable(&t.name),
+                    match public.level() {
+                        Some(Level::Strongest) => "its strongest post-quantum keys",
+                        _ => "post-quantum keys",
+                    }
                 ),
             }
         }

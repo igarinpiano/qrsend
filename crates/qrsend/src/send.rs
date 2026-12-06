@@ -412,6 +412,30 @@ pub fn run(args: SendArgs) -> Result<()> {
                 older.join(", ")
             );
         }
+        // Whoever is trusted with its earlier post-quantum keys is encrypted
+        // to with those (ML-KEM-768): still post-quantum, not the strongest.
+        // (So is whoever gave a one-time key from a version before them.)
+        let earlier: Vec<String> = recipients
+            .iter()
+            .filter(|r| qrsend_core::crypto::Protection::earlier(std::slice::from_ref(r)))
+            .map(|r| util::printable(&r.name))
+            .collect();
+        if secure && !earlier.is_empty() {
+            bail!(
+                "--secure sends only what the strongest keys protect, and {} is trusted with its \
+                 earlier post-quantum keys only: have it show its ID again (`qrsend id`) and add \
+                 that",
+                earlier.join(", ")
+            );
+        }
+        if !earlier.is_empty() {
+            eprintln!(
+                "Note: {} is trusted with its earlier post-quantum keys (ML-KEM-768), not its \
+                 strongest. Have it show its ID again (`qrsend id`) and add that with `qrsend \
+                 devices add`.",
+                earlier.join(", ")
+            );
+        }
         if secure && let Some(without) = recipients.iter().find(|r| r.once.is_none()) {
             bail!(
                 "--secure sends with forward secrecy only, and there is no one-time key of {}: \
@@ -756,22 +780,31 @@ pub fn run(args: SendArgs) -> Result<()> {
         },
     );
     // (Read off what was packed: it is the same for a transfer sent again.)
-    let protection = match spool.info.recipients.is_empty() {
-        true => None,
-        false => Some(
-            qrsend_core::crypto::protection(&std::fs::read(spool.dir.join("meta.bin"))?)
-                .unwrap_or(qrsend_core::crypto::Protection::Older),
-        ),
+    let (protection, kem) = match spool.info.recipients.is_empty() {
+        true => (None, ""),
+        false => {
+            let meta = std::fs::read(spool.dir.join("meta.bin"))?;
+            (
+                Some(
+                    qrsend_core::crypto::protection(&meta)
+                        .unwrap_or(qrsend_core::crypto::Protection::Older),
+                ),
+                match qrsend_core::crypto::earlier_keys(&meta) {
+                    true => "X25519 + ML-KEM-768, the earlier keys",
+                    false => "X25519 + ML-KEM-1024",
+                },
+            )
+        }
     };
     match protection {
         None => eprintln!("Unencrypted: anyone who can see the codes can read this transfer."),
         Some(qrsend_core::crypto::Protection::ForwardSecret) => eprintln!(
             "Encrypted for: {} · forward secrecy and post-quantum protection (one-time key, \
-             X25519 + ML-KEM-768)",
+             {kem})",
             spool.info.recipients.join(", ")
         ),
         Some(qrsend_core::crypto::Protection::PostQuantum) => eprintln!(
-            "Encrypted for: {} · post-quantum protection (X25519 + ML-KEM-768){}",
+            "Encrypted for: {} · post-quantum protection ({kem}){}",
             spool.info.recipients.join(", "),
             if args.one_time_key.is_empty() {
                 " · no forward secrecy (no one-time key of the receiver was given)"

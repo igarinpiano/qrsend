@@ -32,7 +32,7 @@ crates/qrsend-core/  プロトコル本体（I/O は std::io トレイトのみ�
   manifest            manifest JSON とメタエンベロープ（"QSM"、署名枠つき）
   payload             ファイル内容の単純連結＋zstd、BLAKE3 検証、展開（UnpackSink）。Packer は pull（add_file）と push（begin_file / write_chunk / end_file）の両方
   compress            zstd の切替（zstd-native / ruzstd）。ruzstd は 4MiB ごとの複数フレーム
-  pq                  耐量子の鍵（ML-KEM-768 / ML-DSA-65。ml-kem・ml-dsa crate）。age の独自スタンザ `qrsend-pq1`（X25519 と ML-KEM の両方で包む）、ML-DSA の署名。PROTOCOL §9.1
+  pq                  耐量子の鍵（`Level::Strongest` = ML-KEM-1024 / ML-DSA-87 / SLH-DSA-SHA2-256s、`Level::Earlier` = ML-KEM-768 / ML-DSA-65。ml-kem・ml-dsa・slh-dsa crate）。age の独自スタンザ `qrsend-pq1`〜`pq4`（X25519 と ML-KEM の両方で包む）、署名。PROTOCOL §9.1・§9.3
   crypto              デバイス ID（版 1 と、耐量子の鍵つきの版 2。複数の QR に分ける `id_codes` / `IdReader`）、age 暗号化、署名。復号は &dyn age::Identity を受ける。SharedSecrets は外部（WebCrypto）で計算した X25519 共有秘密で復号する identity
   sanitize / resume   パス無害化、resume code（QSR1-…）
   qr                  QR 生成（fast_qr・英数字 1 セグメント・マスク固定）と検出（rqrr）。auto_params（小さな転送は小さなコード）、best_tiling（フレームに最も多く載るバージョンと格子）、QUIET=4（隣のコードと共有する余白）
@@ -182,6 +182,12 @@ qrsend recv --images /tmp/q/f -o /tmp/q/out
     - Web: Devices（自分の鍵のバッジ、「Show the ID for versions before post-quantum keys」で従来の ID に切り替え＋警告、一覧のバッジ、登録前の確認にも種別）、Send（宛先ごとのバッジ、従来の鍵の宛先を選んだら `older-keys-warning`）、Player（`encrypted (post-quantum)` / `encrypted the older way only`）、Receive（`protection`・`sender-keys` のバッジと `older-keys-warning`）。
     - はまった所: **受信が終わると、エンジンの状態（`RecvState.info`）は null になる**（展開後は wasm の受信器を手放す）。小さな転送は画面が途中経過を一度も見ないまま終わるので、ページ側で覚えておく方法は効かない。展開の時点で `SessionRecord.from`（送信者・署名の種別・暗号化の種別）に記録し、`RecvState.from` で渡す。受信後の画面に何かを出すときは、ここに足す。
     - 新しい画面や出力を足すときも、従来の鍵が関わるなら同じ言葉（post-quantum / older keys only）で出す。
+  - **いちばん強い鍵**（2026-12-06、ユーザーの指示:「全部やって。可能な限り強く」。フェーズ 7、PROTOCOL §9.3、記録は POST-QUANTUM.md）: ML-KEM-1024・ML-DSA-87 に、署名の SLH-DSA-SHA2-256s を足した（ID 版 3 `qrsend-id:3:`、スタンザ `qrsend-pq3` / `pq4`、使い捨ての鍵の版 2、署名方式 3）。
+    - **種は以前の鍵と共有**（ML-KEM・ML-DSA は同じ種からパラメータ違いの鍵ができる）。新しく足すのは SLH-DSA の種 96 B だけ（秘密鍵ファイルの `slhdsa=`、Web の `pq.seeds` は 96 → 192 B）。だから以前の ID（版 2）も同じデバイスのものとして有効で、`qrsend id --earlier` / Web の Devices の「Show the ID for」で出せる（版 3 の公開鍵からは以前の鍵が分からないので、秘密鍵から作る）。
+    - 送信者は常に方式 3（ML-DSA-65 の署名も入れる: 版 2 で登録している相手のため）。受信側は相手を版 3 で知っていれば ML-DSA-87 と SLH-DSA を必須にする。**0.1.18 以前は方式 3 も版 3 の ID も読めない**。
+    - 表示の言葉: 以前の鍵は「earlier post-quantum keys」（警告ではなく案内。CLI の `devices list`・`recv`・`send`、Web の Devices・Send・Player・Receive）。`--secure` は版 3 だけ。Web の `DeviceInfo.strongest`、受信の `sender_strongest` / `protection_earlier`、送信の `earlier`（記録の `from` にも残す）。
+    - **代償**: 署名つきの転送は Meta が約 34 kB 増える（テキスト 1 行の暗号化転送が QR 14 → 51 個）。SLH-DSA の署名はネイティブ 0.4 秒・wasm 約 2 秒。接続の自己紹介（`I{json}`）の署名は Ed25519 だけで足りるので、Web の `sign(id, msg, false)` で耐量子の署名を省く。小さな転送を少ない枚数で読み切る e2e は、枚数を増やした。
+    - clippy の large_enum_variant: ML-KEM の鍵（`pq::Ek`）と wasm の `Keys::Shared` は Box。
   - **前方秘匿性**（2026-10-12、ユーザーの指示:「あなたの案で。secure では必須に」。PROTOCOL §9.2）: 受信側が使い捨ての鍵（X25519 ＋ ML-KEM、公開側 1216 B）を見せ、送信側は `qrsend-pq2` スタンザで「持ち続ける鍵 ＋ 使い捨ての鍵」の両方に包む。受信側は届いて保存したら秘密側を消す。
     - **使い捨ての鍵に署名は要らない**（最初はそう考えて 4.6 kB・QR 12 個と見積もった）: 包む鍵が両方の秘密から決まるので、すり替えた者には開けない。これで QR 3〜4 個（バージョン 15）、文字列 `QSK1-…` 約 1,850 文字。
     - core: `pq::OnceSecret` / `OncePublic`、`crypto::OneTimeKey`（持ち主 8 バイト＋公開側＋検査）、`OneTimeReader`、`DevicePublic::with_once`、`DeviceIdentity::new_once` / `hold_once`、`crypto::once_used`（どの鍵宛てか）、`Protection::ForwardSecret`（全部 pq2 のとき）。

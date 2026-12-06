@@ -73,14 +73,15 @@ test("an ID with post-quantum keys is shown as several codes, and read from them
   try {
     const first = await (await shows.newContext({ baseURL })).newPage();
     const mine = await identity(first, "first browser");
-    // All four keys: a long ID, a fingerprint of five groups, several codes
-    // that turn by themselves until one is held.
-    expect(mine.id).toMatch(/^qrsend-id:2:/);
-    expect(mine.id.length).toBeGreaterThan(4000);
+    // All the keys (the strongest post-quantum ones): a long ID, a
+    // fingerprint of five groups, several codes that turn by themselves until
+    // one is held.
+    expect(mine.id).toMatch(/^qrsend-id:3:/);
+    expect(mine.id.length).toBeGreaterThan(5500);
     expect(mine.fingerprint).toMatch(/^\d{4}(-\d{4}){4}$/);
     const code = first.getByTestId("my-id-code");
     const parts = Number(await code.getAttribute("data-parts"));
-    expect(parts).toBeGreaterThanOrEqual(8);
+    expect(parts).toBeGreaterThanOrEqual(10);
     const before = await code.getAttribute("data-part");
     await expect(code).not.toHaveAttribute("data-part", before!, { timeout: 3000 });
     await first.getByRole("button", { name: "Hold" }).click();
@@ -93,13 +94,20 @@ test("an ID with post-quantum keys is shown as several codes, and read from them
     // The ID for versions before these keys can be shown instead: one code,
     // the short fingerprint, and a warning for as long as it shows.
     await expect(first.getByTestId("my-keys")).toHaveText("post-quantum keys");
-    await first.getByLabel(/Show the ID for versions before post-quantum keys/).check();
+    // (For 0.1.11 to 0.1.18: the earlier post-quantum keys, fewer codes.)
+    await first.getByTestId("id-for").selectOption("earlier");
+    await expect(first.getByTestId("earlier-id-note")).toBeVisible();
+    await expect(first.getByTestId("my-keys")).toHaveText("earlier post-quantum keys");
+    await expect(first.getByTestId("my-id")).toHaveText(/^qrsend-id:2:/);
+    expect(Number(await code.getAttribute("data-parts"))).toBeLessThan(parts);
+    await first.getByTestId("id-for").selectOption("older");
+    await expect(first.getByTestId("earlier-id-note")).toHaveCount(0);
     await expect(first.getByTestId("older-id-warning")).toBeVisible();
     await expect(first.getByTestId("my-keys")).toHaveText("older keys only");
     await expect(first.getByTestId("my-id")).toHaveText(/^qrsend-id:1:/);
     await expect(first.locator(".me .fpr")).toHaveText(/^\d{4}-\d{4}-\d{4}$/);
     await expect(first.getByTestId("my-id-turn")).toHaveCount(0);
-    await first.getByLabel(/Show the ID for versions before post-quantum keys/).uncheck();
+    await first.getByTestId("id-for").selectOption("current");
     await expect(first.getByTestId("older-id-warning")).toHaveCount(0);
     await expect(first.locator(".me .fpr")).toHaveText(mine.fingerprint);
 
@@ -154,7 +162,7 @@ test("a device trusted with its older keys takes the new ones into the same reco
       .find((l) => l.startsWith("ID:"))!
       .slice(3)
       .trim();
-  const [classic, full] = [id(["--classic"]), id([])];
+  const [classic, earlier, full] = [id(["--classic"]), id(["--earlier"]), id([])];
   await page.goto("./#/devices");
   const add = async (text: string) => {
     await page.getByPlaceholder("qrsend-id:…").fill(text);
@@ -178,18 +186,41 @@ test("a device trusted with its older keys takes the new ones into the same reco
   await page.getByRole("button", { name: "Start sending" }).click();
   await expect(page.getByText("encrypted the older way only")).toBeVisible();
 
+  // The ID of 0.1.11 to 0.1.18 (the earlier post-quantum keys) next: the
+  // same record takes them, and says which they are.
   await page.goto("./#/devices");
-  await add(full);
+  await page.getByPlaceholder("qrsend-id:…").fill(earlier);
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect(page.getByTestId("earlier-candidate-note")).toBeVisible();
+  await page.getByRole("button", { name: "Yes, trust it" }).click();
   await expect(page.getByTestId("trust-note")).toContainText("now has post-quantum keys");
   await expect(page.getByText("older keys only")).toHaveCount(0);
+  await expect(page.locator(".list li").getByText("earlier post-quantum")).toBeVisible();
+  await expect(page.getByTestId("earlier-devices-note")).toBeVisible();
+  await page.goto("./#/send");
+  await page.getByRole("tab", { name: "Text" }).click();
+  await page.getByPlaceholder("Paste or type anything…").fill("for the earlier keys");
+  await page.getByRole("checkbox", { name: /pq-old/ }).check();
+  await expect(page.getByTestId("older-keys-warning")).toHaveCount(0);
+  await expect(page.getByTestId("earlier-keys-note")).toContainText("ML-KEM-768");
+  await page.getByRole("button", { name: "Start sending" }).click();
+  await expect(page.getByText("encrypted (post-quantum, earlier keys)")).toBeVisible();
+
+  // Then its current ID: the strongest keys, still the one record.
+  await page.goto("./#/devices");
+  await add(full);
+  await expect(page.getByTestId("trust-note")).toContainText("now has its strongest post-quantum keys");
+  await expect(page.getByText("older keys only")).toHaveCount(0);
   await expect(page.getByTestId("older-devices-warning")).toHaveCount(0);
+  await expect(page.getByTestId("earlier-devices-note")).toHaveCount(0);
   await expect(page.locator(".list li")).toHaveCount(1);
-  await expect(page.locator(".list li").getByText("post-quantum")).toBeVisible();
+  await expect(page.locator(".list li").getByText("post-quantum", { exact: true })).toBeVisible();
   await page.goto("./#/send");
   await page.getByRole("tab", { name: "Text" }).click();
   await page.getByPlaceholder("Paste or type anything…").fill("for the new keys");
   await page.getByRole("checkbox", { name: /pq-old/ }).check();
   await expect(page.getByTestId("older-keys-warning")).toHaveCount(0);
+  await expect(page.getByTestId("earlier-keys-note")).toHaveCount(0);
   await page.getByRole("button", { name: "Start sending" }).click();
   await expect(page.getByText("encrypted (post-quantum)")).toBeVisible();
   await page.goto("./#/devices");
@@ -197,5 +228,5 @@ test("a device trusted with its older keys takes the new ones into the same reco
   await page.getByPlaceholder("qrsend-id:…").fill(classic);
   await page.getByRole("button", { name: "Check" }).click();
   await page.getByRole("button", { name: "Yes, trust it" }).click();
-  await expect(page.getByText("this is its older ID").first()).toBeVisible();
+  await expect(page.getByText("this is its ID from before them").first()).toBeVisible();
 });
