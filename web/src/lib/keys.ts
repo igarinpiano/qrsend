@@ -9,15 +9,18 @@
 // by earlier versions are imported into WebCrypto on first use, keeping the
 // same device ID.
 //
-// Beside those, every identity has post-quantum keys (ML-KEM and ML-DSA,
-// docs/POST-QUANTUM.md), which are always used together with the others.
+// Beside those, every identity has post-quantum keys (ML-KEM-1024, ML-DSA-87
+// and SLH-DSA-SHA2-256s, and the earlier ML-KEM-768 and ML-DSA-65 that grow
+// from the same seeds; docs/POST-QUANTUM.md), which are always used together
+// with the others.
 // WebCrypto has no keys of that kind, so they are held as the bytes they
 // grow from (`pq`), readable by this page's scripts. What they protect still
 // takes the X25519 or Ed25519 key as well, which stays out of reach as
 // before: someone who got hold of `pq` alone can read and forge nothing.
-// Identities from before these keys are given them the first time they are
-// loaded; their other keys, and so what other devices know of them, stay.
-import { Identity, deviceInfo, pqGenerate, pqSign, ready } from "./core";
+// Identities from before these keys, or with the earlier ones alone, are
+// given the strongest the first time they are loaded; their other keys, and
+// so what other devices know of them, stay.
+import { Identity, deviceInfo, pqEarlierPublic, pqGenerate, pqSign, pqStrengthen, ready } from "./core";
 import * as db from "./db";
 
 export interface DeviceInfo {
@@ -26,6 +29,11 @@ export interface DeviceInfo {
   id: string;
   /** The ID holds post-quantum keys: what is sent to the device, and what it signs, is protected by both schemes. */
   pq: boolean;
+  /**
+   * Those are the strongest post-quantum keys (ML-KEM-1024, ML-DSA-87 and SLH-DSA); false with the earlier ones
+   * (ML-KEM-768 and ML-DSA-65: an ID from 0.1.11 to 0.1.18). (Records kept before 0.1.19 lack it: earlier ones.)
+   */
+  strongest?: boolean;
   /** Fingerprint of the older keys alone: the same before and after a device was given post-quantum keys. */
   classic: string;
 }
@@ -38,7 +46,10 @@ export type StoredIdentity =
       ed25519Public: Uint8Array;
       x25519Private: CryptoKey;
       ed25519Private: CryptoKey;
-      /** The post-quantum keys: the seeds (96 bytes) and the public half that goes into the ID. */
+      /**
+       * The post-quantum keys: the seeds (192 bytes; 96 for the earlier keys alone, as kept before 0.1.19) and the
+       * public half that goes into the ID.
+       */
       pq?: { seeds: Uint8Array; public: Uint8Array };
     }
   | { kind: "legacy"; secret: string };
@@ -134,10 +145,12 @@ async function importLegacy(secret: string): Promise<StoredIdentity> {
   };
 }
 
-/** Gives an identity from before post-quantum keys those keys; the others stay. */
+/** Gives an identity from before post-quantum keys, or with the earlier ones alone, the strongest; the others stay. */
 function withPq(id: StoredIdentity): StoredIdentity | undefined {
   if (id.kind === "webcrypto") {
-    return id.pq ? undefined : { ...id, pq: pqGenerate() as { seeds: Uint8Array; public: Uint8Array } };
+    if (!id.pq) return { ...id, pq: pqGenerate() as { seeds: Uint8Array; public: Uint8Array } };
+    const stronger = pqStrengthen(id.pq.seeds) as { seeds: Uint8Array; public: Uint8Array } | undefined;
+    return stronger ? { ...id, pq: stronger } : undefined;
   }
   const legacy = Identity.parse(id.secret);
   return legacy.upgrade() ? { kind: "legacy", secret: legacy.secret() } : undefined;
@@ -212,6 +225,19 @@ export function identityInfo(id: StoredIdentity): DeviceInfo {
   ) as DeviceInfo;
 }
 
+/**
+ * This device as versions 0.1.11 to 0.1.18 know it: its ID with the earlier post-quantum keys (ML-KEM-768,
+ * ML-DSA-65), which those versions read. Undefined without post-quantum keys.
+ */
+export function earlierIdentityInfo(id: StoredIdentity): DeviceInfo | undefined {
+  if (id.kind === "webcrypto") {
+    return id.pq
+      ? (deviceInfo(id.name, id.x25519Public, id.ed25519Public, pqEarlierPublic(id.pq.seeds)) as DeviceInfo)
+      : undefined;
+  }
+  return (Identity.parse(id.secret).earlierInfo() as DeviceInfo | undefined) ?? undefined;
+}
+
 /** X25519(our private key, their ephemeral public key). WebCrypto identities only. */
 export async function sharedSecret(id: StoredIdentity & { kind: "webcrypto" }, ephemeral: Uint8Array): Promise<Uint8Array> {
   const theirs = await crypto.subtle.importKey("raw", bytes(ephemeral), { name: "X25519" }, false, []);
@@ -219,18 +245,25 @@ export async function sharedSecret(id: StoredIdentity & { kind: "webcrypto" }, e
 }
 
 /**
- * Ed25519 signature and the signer's public key; and, by an identity with post-quantum keys, the ML-DSA signature
- * over the same message (a device that has those keys always signs with both).
+ * Ed25519 signature and the signer's public key; and, by an identity with post-quantum keys, the post-quantum
+ * signatures over the same message (a device that has those keys always signs a transfer with all of them: ML-DSA-65,
+ * and with the strongest keys ML-DSA-87 and SLH-DSA, which takes a second or more). `withPq`: false for what only the
+ * Ed25519 signature is wanted of (the introduction on a local network connection).
  */
 export async function sign(
   id: StoredIdentity,
   message: Uint8Array,
+  withPq = true,
 ): Promise<{ signature: Uint8Array; signer: Uint8Array; pq?: Uint8Array }> {
   if (id.kind === "webcrypto") {
     const signature = raw(await crypto.subtle.sign({ name: "Ed25519" }, id.ed25519Private, bytes(message)));
-    return { signature, signer: id.ed25519Public, pq: id.pq ? pqSign(id.pq.seeds, message) : undefined };
+    return { signature, signer: id.ed25519Public, pq: withPq && id.pq ? pqSign(id.pq.seeds, message) : undefined };
   }
   const legacy = Identity.parse(id.secret);
   const keys = legacy.rawKeys() as { ed25519Public: Uint8Array };
-  return { signature: legacy.sign(message), signer: keys.ed25519Public, pq: legacy.signPq(message) };
+  return {
+    signature: legacy.sign(message),
+    signer: keys.ed25519Public,
+    pq: withPq ? legacy.signPq(message) : undefined,
+  };
 }

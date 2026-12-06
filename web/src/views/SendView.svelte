@@ -114,6 +114,8 @@
   const olderChosen = $derived(
     anyone ? [] : devices.filter((d) => selected.includes(d.fingerprint) && !d.pq).map((d) => d.name),
   );
+  /** The chosen receivers that are known by their earlier post-quantum keys (an ID from 0.1.11 to 0.1.18). */
+  const earlierChosen = $derived(chosen.filter((d) => d.pq && !d.strongest).map((d) => d.name));
   const canSend = $derived((mode === "text" ? text.length > 0 : items.length > 0) && (anyone || selected.length > 0) && !busy);
 
   function addFiles(list: FileList | null) {
@@ -256,8 +258,10 @@
       <input type="checkbox" value={d.fingerprint} bind:group={selected} disabled={anyone} />
       <span>
         {d.name}
-        {#if d.pq}
-          <span class="badge ok" title="Known with its post-quantum keys: encrypted with X25519 and ML-KEM together.">post-quantum</span>
+        {#if d.strongest}
+          <span class="badge ok" title="Known with its strongest post-quantum keys: encrypted with X25519 and ML-KEM-1024 together.">post-quantum</span>
+        {:else if d.pq}
+          <span class="badge" title="Known by its earlier post-quantum keys (an ID from 0.1.11 to 0.1.18): encrypted with X25519 and ML-KEM-768 together.">earlier post-quantum</span>
         {:else}
           <span class="badge warn" title="Known by an ID from before post-quantum keys: encrypted with X25519 alone.">older keys only</span>
         {/if}
@@ -275,6 +279,15 @@
       {olderChosen.length === 1 ? "is" : "are"} trusted with keys from before post-quantum ones, so this transfer will be
       encrypted the older way only (no protection against a future quantum computer) — for every receiver of it. Have
       {olderChosen.length === 1 ? "it" : "them"} show the device ID again and add it on the
+      <a href="#/devices">Devices</a> page.
+    </p>
+  {/if}
+  {#if earlierChosen.length && !olderChosen.length}
+    <p class="small" data-testid="earlier-keys-note">
+      {earlierChosen.join(", ")}
+      {earlierChosen.length === 1 ? "is" : "are"} known by an ID from 0.1.11 to 0.1.18, so this transfer is encrypted with
+      the earlier post-quantum keys (X25519 + ML-KEM-768) rather than the strongest (ML-KEM-1024). Once updated, have
+      {earlierChosen.length === 1 ? "it" : "them"} show the device ID again and add it on the
       <a href="#/devices">Devices</a> page.
     </p>
   {/if}

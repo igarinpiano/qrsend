@@ -9,9 +9,15 @@ const SIG_NONE: u8 = 0;
 const SIG_ED25519: u8 = 1;
 /// Ed25519 and ML-DSA-65, one after the other.
 const SIG_HYBRID: u8 = 2;
+/// Ed25519, ML-DSA-65, ML-DSA-87 and SLH-DSA-SHA2-256s, one after the other:
+/// from a signer with the strongest keys (PROTOCOL §9.1).
+const SIG_STRONG: u8 = 3;
 /// Length of an ML-DSA-65 signature (`pq::SIGNATURE`; here so that a build
 /// without the `crypto` feature reads envelopes all the same).
 pub const PQ_SIGNATURE: usize = 3309;
+/// Length of the post-quantum signatures of a signer with the strongest
+/// keys: ML-DSA-65 (3309), ML-DSA-87 (4627) and SLH-DSA-SHA2-256s (29792).
+pub const PQ_SIGNATURES_STRONG: usize = PQ_SIGNATURE + 4627 + 29792;
 /// Domain separation prefix for meta signatures.
 pub const SIGNATURE_CONTEXT: &[u8] = b"QRSEND-META-v1";
 /// Upper bound on the decompressed manifest JSON, against decompression bombs.
@@ -107,13 +113,14 @@ pub fn session_hex(session_id: u32) -> String {
 }
 
 /// The signature carried in the meta envelope: Ed25519, and from a signer
-/// with post-quantum keys ML-DSA-65 as well, over the same bytes (§9.1).
+/// with post-quantum keys those as well, over the same bytes (§9.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetaSignature {
     pub signer: [u8; 32],
     pub signature: [u8; 64],
-    /// The ML-DSA-65 signature ([`PQ_SIGNATURE`] bytes). Its key is
-    /// not carried: whoever trusts the signer knows it.
+    /// The post-quantum signatures: ML-DSA-65 ([`PQ_SIGNATURE`] bytes), or
+    /// ML-DSA-65, ML-DSA-87 and SLH-DSA ([`PQ_SIGNATURES_STRONG`] bytes).
+    /// Their keys are not carried: whoever trusts the signer knows them.
     pub pq: Option<Vec<u8>>,
 }
 
@@ -163,7 +170,8 @@ impl MetaEnvelope {
         match &self.signature {
             None => out.push(SIG_NONE),
             Some(sig) => {
-                out.push(match sig.pq {
+                out.push(match sig.pq.as_ref().map(Vec::len) {
+                    Some(PQ_SIGNATURES_STRONG) => SIG_STRONG,
                     Some(_) => SIG_HYBRID,
                     None => SIG_ED25519,
                 });
@@ -192,9 +200,10 @@ impl MetaEnvelope {
                 signature: None,
                 manifest_z: rest.to_vec(),
             }),
-            alg @ (SIG_ED25519 | SIG_HYBRID) => {
+            alg @ (SIG_ED25519 | SIG_HYBRID | SIG_STRONG) => {
                 let pq = match alg {
                     SIG_HYBRID => PQ_SIGNATURE,
+                    SIG_STRONG => PQ_SIGNATURES_STRONG,
                     _ => 0,
                 };
                 if rest.len() < 96 + pq {
@@ -385,6 +394,23 @@ pub(crate) mod tests {
         assert_eq!(MetaEnvelope::decode(&bytes).unwrap(), hybrid);
         assert!(matches!(
             MetaEnvelope::decode(&bytes[..3000]),
+            Err(MetaError::Truncated)
+        ));
+        // From a signer with the strongest keys: the third kind.
+        let strong = MetaEnvelope {
+            signature: Some(MetaSignature {
+                signer: [7; 32],
+                signature: [9; 64],
+                pq: Some(vec![6; PQ_SIGNATURES_STRONG]),
+            }),
+            manifest_z: vec![1, 2, 3],
+        };
+        let bytes = strong.encode();
+        assert_eq!(bytes[4], SIG_STRONG);
+        assert_eq!(bytes.len(), env.encode().len() + PQ_SIGNATURES_STRONG);
+        assert_eq!(MetaEnvelope::decode(&bytes).unwrap(), strong);
+        assert!(matches!(
+            MetaEnvelope::decode(&bytes[..30000]),
             Err(MetaError::Truncated)
         ));
     }

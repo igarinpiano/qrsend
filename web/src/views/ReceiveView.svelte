@@ -308,7 +308,7 @@
       const mine = await lastingCertificate(false);
       if (!me || !mine) return;
       const certificate = fingerprintHex(mine.fingerprint);
-      const { signature } = await sign(me, introductionMessage(certificate));
+      const { signature } = await sign(me, introductionMessage(certificate), false);
       to.send(introductionLine(identityInfo(me).id, certificate, btoa(String.fromCharCode(...signature))));
     } catch (e) {
       console.warn("introduction:", e);
@@ -769,7 +769,9 @@
         <span>From:</span>
         {#if sent.sender_status === "trusted"}
           <span class="badge ok">{sent.sender} ✓</span>
-          {#if sent.sender_pq}
+          {#if sent.sender_pq && sent.sender_strongest === false}
+            <span class="badge" data-testid="sender-keys">post-quantum signature (earlier keys)</span>
+          {:else if sent.sender_pq}
             <span class="badge ok" data-testid="sender-keys">post-quantum signature</span>
           {:else}
             <span class="badge warn" data-testid="sender-keys">older signature only</span>
@@ -784,9 +786,13 @@
         {#if sent.encrypted}
           <span class="badge ok">Encrypted for this device</span>
           {#if sent.protection === "fs"}
-            <span class="badge ok" data-testid="protection">forward secrecy · post-quantum</span>
+            <span class={sent.protection_earlier ? "badge" : "badge ok"} data-testid="protection"
+              >forward secrecy · post-quantum{sent.protection_earlier ? " (earlier keys)" : ""}</span
+            >
           {:else if sent.protection === "pq"}
-            <span class="badge ok" data-testid="protection">post-quantum</span>
+            <span class={sent.protection_earlier ? "badge" : "badge ok"} data-testid="protection"
+              >post-quantum{sent.protection_earlier ? " (earlier keys)" : ""}</span
+            >
           {:else if sent.protection === "older"}
             <span class="badge warn" data-testid="protection">older encryption</span>
           {/if}
@@ -803,6 +809,18 @@
           {#if sent.sender_status === "trusted" && !sent.sender_pq}
             {sent.sender} is trusted here with its older keys only, so its signature was checked the older way only. Have
             it show its ID again and add that.
+          {/if}
+        </p>
+      {:else if sent.protection_earlier || (sent.sender_status === "trusted" && sent.sender_strongest === false)}
+        <p class="small" data-testid="earlier-keys-note">
+          {#if sent.protection_earlier}
+            This transfer is encrypted with the earlier post-quantum keys (ML-KEM-768): the sender knows this device, or
+            another receiver of it, by its ID from 0.1.11 to 0.1.18. Show the sender this device's ID again
+            (<a href="#/devices">Devices</a>) for the strongest keys.
+          {/if}
+          {#if sent.sender_status === "trusted" && sent.sender_strongest === false}
+            {sent.sender} is trusted here by its ID from 0.1.11 to 0.1.18, so its signature was checked with the earlier
+            post-quantum keys (ML-DSA-65). Once it is updated, have it show its ID again and add that.
           {/if}
         </p>
       {/if}

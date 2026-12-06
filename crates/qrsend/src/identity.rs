@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use qrsend_core::crypto::{DeviceIdentity, DevicePublic};
+use qrsend_core::pq::Level;
 use serde::{Deserialize, Serialize};
 
 use crate::{paths, util};
@@ -22,16 +23,23 @@ pub fn load() -> Result<Option<DeviceIdentity>> {
         Ok(text) => {
             let mut identity = DeviceIdentity::parse(&text)?;
             // An identity from before post-quantum keys is given them the
-            // first time it is used (docs/POST-QUANTUM.md). Its other keys
-            // stay, so nothing changes for devices that know it; if the
-            // file cannot be written, it goes on without the new keys.
-            if !identity.has_pq() {
+            // first time it is used, and one with the earlier ones the
+            // strongest (docs/POST-QUANTUM.md). Its other keys stay, so
+            // nothing changes for devices that know it; if the file cannot
+            // be written, it goes on without the new keys.
+            if identity.level() != Some(Level::Strongest) {
                 let mut upgraded = DeviceIdentity::parse(&text)?;
                 if upgraded.upgrade()? && save(&upgraded).is_ok() {
                     eprintln!(
-                        "This device's identity now has post-quantum keys as well. Devices that \
-                         trust it go on as before; they use the new keys once they are given its \
-                         ID again (`qrsend id`)."
+                        "{} Devices that trust it go on as before; they use the new keys once \
+                         they are given its ID again (`qrsend id`).",
+                        match identity.level() {
+                            None => "This device's identity now has post-quantum keys as well.",
+                            Some(_) => {
+                                "This device's identity now has the strongest post-quantum keys \
+                                 (ML-KEM-1024, ML-DSA-87, SLH-DSA)."
+                            }
+                        }
                     );
                     identity = upgraded;
                 }
@@ -110,8 +118,8 @@ pub fn save_devices(list: &[Trusted]) -> Result<()> {
 /// What adding a device came to.
 pub enum Added {
     New(Trusted),
-    /// Trusted before with its older keys only: the record now holds its
-    /// post-quantum keys as well.
+    /// Trusted before with its older keys only, or with its earlier
+    /// post-quantum keys: the record now holds the keys this ID shows.
     Upgraded(Trusted),
 }
 
@@ -124,8 +132,13 @@ pub fn add_device(public: &DevicePublic, name: Option<&str>) -> Result<Added> {
         .position(|d| d.public().is_ok_and(|p| p.classic() == public.classic()));
     if let Some(at) = known {
         let existing = list[at].public()?;
+        let stronger = match (existing.level(), public.level()) {
+            (None, Some(_)) => true,
+            (Some(a), Some(b)) => a < b,
+            _ => false,
+        };
         return match (&existing.pq, &public.pq) {
-            (None, Some(_)) => {
+            _ if stronger => {
                 list[at].id = public.to_id_string();
                 if let Some(name) = name {
                     list[at].name = name.to_string();
@@ -134,6 +147,11 @@ pub fn add_device(public: &DevicePublic, name: Option<&str>) -> Result<Added> {
                 save_devices(&list)?;
                 Ok(Added::Upgraded(t))
             }
+            (Some(a), Some(b)) if a.level() > b.level() => bail!(
+                "this device is already trusted as {:?}, with its strongest post-quantum keys; \
+                 this is its ID from before them, which adds nothing",
+                list[at].name
+            ),
             (Some(a), Some(b)) if a != b => bail!(
                 "{:?} is trusted with other post-quantum keys than this ID shows. If the device \
                  made itself new keys, remove it first (`qrsend devices rm`); if not, this is \

@@ -260,7 +260,7 @@ fn encrypted_transfer_between_paired_devices() {
         .filter(|n| n.starts_with("id-") && n.ends_with(".png"))
         .collect();
     pictures.sort();
-    assert!((8..=10).contains(&pictures.len()), "{pictures:?}");
+    assert!((11..=13).contains(&pictures.len()), "{pictures:?}");
     pictures.reverse();
     // One of them missing: no ID, and it says how far it got.
     let mut args = vec!["devices", "add", "--yes", "--image"];
@@ -296,13 +296,17 @@ fn post_quantum_keys_come_to_a_device_that_had_none() {
     let env = Env::new("pq");
     let alice = device_id(&env, "alice");
     device_id(&env, "bob");
-    assert!(alice.starts_with("qrsend-id:2:"), "{alice}");
+    assert!(alice.starts_with("qrsend-id:3:"), "{alice}");
     // Bob's identity as an older version wrote it: without the new keys.
     let file = env.path("bob/config/identity");
     let before: String = fs::read_to_string(&file)
         .unwrap()
         .lines()
-        .filter(|l| !l.starts_with("mlkem768=") && !l.starts_with("mldsa65="))
+        .filter(|l| {
+            !["mlkem768=", "mldsa65=", "slhdsa="]
+                .iter()
+                .any(|k| l.starts_with(k))
+        })
         .map(|l| format!("{l}\n"))
         .collect();
     fs::write(&file, &before).unwrap();
@@ -311,7 +315,10 @@ fn post_quantum_keys_come_to_a_device_that_had_none() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("now has post-quantum keys"));
     let after = fs::read_to_string(&file).unwrap();
     assert!(
-        after.starts_with(&before) && after.contains("mlkem768=") && after.contains("mldsa65=")
+        after.starts_with(&before)
+            && after.contains("mlkem768=")
+            && after.contains("mldsa65=")
+            && after.contains("slhdsa=")
     );
     let id_of = |out: &str| -> String {
         out.lines()
@@ -323,7 +330,7 @@ fn post_quantum_keys_come_to_a_device_that_had_none() {
     let bob_classic = id_of(&String::from_utf8_lossy(&out.stdout));
     assert!(bob_classic.starts_with("qrsend-id:1:"), "{bob_classic}");
     let bob_full = id_of(&env.ok_as("bob", &["id", "--no-qr"]));
-    assert!(bob_full.starts_with("qrsend-id:2:") && bob_full.len() > 4000);
+    assert!(bob_full.starts_with("qrsend-id:3:") && bob_full.len() > 5500);
 
     // Alice knows bob as he was: what she sends him is encrypted the older
     // way, and she is told.
@@ -359,7 +366,10 @@ fn post_quantum_keys_come_to_a_device_that_had_none() {
     // Given bob's ID again, alice's record of him takes the new keys (no
     // second record), and the note is gone.
     let added = env.ok_as("alice", &["devices", "add", &bob_full, "--yes"]);
-    assert!(added.contains("now has post-quantum keys"), "{added}");
+    assert!(
+        added.contains("now has its strongest post-quantum keys"),
+        "{added}"
+    );
     let listed = env.ok_as("alice", &["devices", "list"]);
     assert!(
         listed.matches("bob").count() == 1 && !listed.contains("OLDER KEYS ONLY"),
@@ -369,7 +379,9 @@ fn post_quantum_keys_come_to_a_device_that_had_none() {
     let out = env.run_as("bob", &["recv", "--images", "new"]);
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
-        said.contains("with post-quantum protection") && said.contains("No forward secrecy"),
+        said.contains("with post-quantum protection (X25519 + ML-KEM-1024)")
+            && said.contains("No forward secrecy")
+            && !said.contains("earlier"),
         "{said}"
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "for bob");
@@ -396,6 +408,149 @@ fn post_quantum_keys_come_to_a_device_that_had_none() {
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         !out.status.success() && said.contains("older keys only"),
+        "{said}"
+    );
+}
+
+/// A device from 0.1.11 to 0.1.18 (the earlier post-quantum keys) gets the
+/// strongest the first time it is used. Whoever knows it by its earlier ID
+/// goes on as before, and is told; given its new ID, the record takes the
+/// strongest keys, and the earlier ID adds nothing after that.
+#[test]
+fn the_strongest_keys_come_to_a_device_that_had_the_earlier_ones() {
+    let env = Env::new("strongest");
+    let alice = device_id(&env, "alice");
+    device_id(&env, "bob");
+    // Bob's identity as 0.1.11 to 0.1.18 wrote it.
+    let file = env.path("bob/config/identity");
+    let before: String = fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("slhdsa="))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(&file, &before).unwrap();
+    let id_of = |out: &str| -> String {
+        out.lines()
+            .find_map(|l| l.strip_prefix("ID:"))
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    let out = env.run_as("bob", &["id", "--earlier", "--no-qr"]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        said.contains("now has the strongest post-quantum keys"),
+        "{said}"
+    );
+    let after = fs::read_to_string(&file).unwrap();
+    assert!(after.starts_with(&before) && after.contains("slhdsa="));
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        stdout.contains("the earlier keys (X25519 + ML-KEM-768"),
+        "{stdout}"
+    );
+    let bob_earlier = id_of(&stdout);
+    assert!(bob_earlier.starts_with("qrsend-id:2:"), "{bob_earlier}");
+    let full = env.ok_as("bob", &["id", "--no-qr"]);
+    assert!(
+        full.contains("ML-KEM-1024") && full.contains("SLH-DSA"),
+        "{full}"
+    );
+    let bob_full = id_of(&full);
+    assert!(bob_full.starts_with("qrsend-id:3:"));
+
+    // Alice knows bob by his earlier ID: post-quantum, and she is told it is
+    // not the strongest.
+    env.ok_as("bob", &["devices", "add", &alice, "--yes"]);
+    let added = env.run_as("alice", &["devices", "add", &bob_earlier, "--yes"]);
+    assert!(String::from_utf8_lossy(&added.stderr).contains("earlier post-quantum keys"));
+    assert!(
+        env.ok_as("alice", &["devices", "list"])
+            .contains("earlier post-quantum keys")
+    );
+    let send = |dir: &str, extra: &[&str]| {
+        let mut args = vec![
+            "send",
+            "--to",
+            "bob",
+            "--text",
+            "for bob",
+            "--export-frames",
+            dir,
+        ];
+        args.extend_from_slice(extra);
+        env.run_as("alice", &args)
+    };
+    let out = send("earlier", &[]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("ML-KEM-768, the earlier keys"), "{said}");
+    let out = env.run_as("bob", &["recv", "--images", "earlier"]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "for bob");
+    assert!(said.contains("alice ✓ (post-quantum signature)"), "{said}");
+    assert!(
+        said.contains("(X25519 + ML-KEM-768)") && said.contains("by the ID with its earlier"),
+        "{said}"
+    );
+    // --secure takes only the strongest keys, either way.
+    let out = send("no", &["--secure"]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        !out.status.success() && said.contains("earlier post-quantum keys only"),
+        "{said}"
+    );
+
+    // Alice signs with all of her keys; bob, who knows her by her earlier
+    // ID, checks what he can, and is told.
+    env.ok_as("bob", &["devices", "rm", "alice"]);
+    let out = env.run_as("alice", &["id", "--earlier", "--no-qr"]);
+    let alice_earlier = id_of(&String::from_utf8_lossy(&out.stdout));
+    env.ok_as("bob", &["devices", "add", &alice_earlier, "--yes"]);
+    let out = env.run_as("bob", &["recv", "--images", "earlier"]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        said.contains("alice ✓ (post-quantum signature, the earlier keys)"),
+        "{said}"
+    );
+    assert!(said.contains("not its strongest"), "{said}");
+    // Given her full ID, the record takes her strongest keys.
+    let added = env.ok_as("bob", &["devices", "add", &alice, "--yes"]);
+    assert!(
+        added.contains("now has its strongest post-quantum keys"),
+        "{added}"
+    );
+
+    // Given bob's full ID, alice's record of him takes the strongest keys.
+    let added = env.ok_as("alice", &["devices", "add", &bob_full, "--yes"]);
+    assert!(
+        added.contains("now has its strongest post-quantum keys"),
+        "{added}"
+    );
+    let listed = env.ok_as("alice", &["devices", "list"]);
+    assert!(
+        listed.matches("bob").count() == 1 && !listed.contains("earlier"),
+        "{listed}"
+    );
+    let out = send("strongest", &[]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        said.contains("(X25519 + ML-KEM-1024)") && !said.contains("earlier"),
+        "{said}"
+    );
+    let out = env.run_as("bob", &["recv", "--images", "strongest"]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "for bob");
+    assert!(
+        said.contains("(X25519 + ML-KEM-1024)") && !said.contains("earlier"),
+        "{said}"
+    );
+    // The earlier ID once more adds nothing, and says so.
+    let out = env.run_as("alice", &["devices", "add", &bob_earlier, "--yes"]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        !out.status.success() && said.contains("adds nothing"),
         "{said}"
     );
 }

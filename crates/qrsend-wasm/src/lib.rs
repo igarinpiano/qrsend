@@ -32,7 +32,7 @@ use qrsend_core::manifest::{
 use qrsend_core::payload::{
     BodyDigest, BodyHasher, PackOptions, Packed, Packer, UnpackSink, segment_hash,
 };
-use qrsend_core::pq::{self, OnceSecret, PqPublic, PqSecret};
+use qrsend_core::pq::{self, Level, OnceSecret, PqPublic, PqSecret};
 use qrsend_core::qr::{self, Ec, QrParams};
 use qrsend_core::receiver::{Event, Receiver, SessionParams};
 use qrsend_core::resume::ResumeCode;
@@ -184,6 +184,10 @@ struct DeviceInfo {
     id: String,
     /// Whether the ID holds post-quantum keys.
     pq: bool,
+    /// Whether those are the strongest ones (ML-KEM-1024, ML-DSA-87 and
+    /// SLH-DSA); false with the earlier ones (ML-KEM-768, ML-DSA-65: an ID
+    /// from 0.1.11 to 0.1.18) or none.
+    strongest: bool,
     /// The fingerprint of the device's older keys alone: the same for the
     /// ID a device had before post-quantum keys and the one it has with
     /// them, which is how the two are known to be one device.
@@ -196,6 +200,7 @@ fn device_info(p: &DevicePublic) -> DeviceInfo {
         fingerprint: p.fingerprint(),
         id: p.to_id_string(),
         pq: p.pq.is_some(),
+        strongest: p.level() == Some(Level::Strongest),
         classic: p.classic().fingerprint(),
     }
 }
@@ -282,40 +287,73 @@ pub fn device_info_from_keys(
 
 // The post-quantum keys of a device (PROTOCOL §9.1). WebCrypto has no such
 // keys, so they are held as the seeds they grow from: 64 bytes for ML-KEM,
-// then 32 for ML-DSA. Every decryption and every signature takes the
-// device's X25519 or Ed25519 key as well, which stays where it is.
+// then 32 for ML-DSA, then (the strongest keys) 96 for SLH-DSA. Every
+// decryption and every signature takes the device's X25519 or Ed25519 key as
+// well, which stays where it is.
 
 fn pq_secret(seeds: &[u8]) -> JsResult<PqSecret> {
-    if seeds.len() != pq::KEM_SEED + pq::SIG_SEED {
-        return Err(js_err("bad post-quantum keys"));
-    }
-    let (kem, sig) = seeds.split_at(pq::KEM_SEED);
+    const EARLIER: usize = pq::KEM_SEED + pq::SIG_SEED;
+    let slh_seed = match seeds.len() {
+        EARLIER => None,
+        n if n == EARLIER + pq::SLH_SEED => Some(seeds[EARLIER..].try_into().unwrap()),
+        _ => return Err(js_err("bad post-quantum keys")),
+    };
+    let (kem, sig) = seeds[..EARLIER].split_at(pq::KEM_SEED);
     Ok(PqSecret {
         kem_seed: kem.try_into().unwrap(),
         sig_seed: sig.try_into().unwrap(),
+        slh_seed,
     })
 }
 
 fn pq_seeds(secret: &PqSecret) -> Vec<u8> {
-    [&secret.kem_seed[..], &secret.sig_seed[..]].concat()
+    let mut seeds = [&secret.kem_seed[..], &secret.sig_seed[..]].concat();
+    if let Some(slh) = &secret.slh_seed {
+        seeds.extend_from_slice(slh);
+    }
+    seeds
 }
 
-/// New post-quantum keys: `{ seeds, public }` (the secret, and what goes
-/// into the device ID).
-#[wasm_bindgen(js_name = pqGenerate)]
-pub fn pq_generate() -> JsResult<Object> {
-    let secret = PqSecret::generate().map_err(js_err)?;
+fn pq_keys(secret: &PqSecret) -> Object {
     let o = Object::new();
-    set(&o, "seeds", Uint8Array::from(&pq_seeds(&secret)[..]));
+    set(&o, "seeds", Uint8Array::from(&pq_seeds(secret)[..]));
     set(
         &o,
         "public",
         Uint8Array::from(&secret.public().to_bytes()[..]),
     );
-    Ok(o)
+    o
 }
 
-/// The ML-DSA signature over the message returned by [`SendJob::seal`].
+/// New post-quantum keys, the strongest: `{ seeds, public }` (the secret,
+/// and what goes into the device ID).
+#[wasm_bindgen(js_name = pqGenerate)]
+pub fn pq_generate() -> JsResult<Object> {
+    Ok(pq_keys(&PqSecret::generate().map_err(js_err)?))
+}
+
+/// Gives post-quantum keys of the earlier kind (ML-KEM-768, ML-DSA-65 alone)
+/// the strongest ones as well: `{ seeds, public }`, or undefined if they had
+/// them. The earlier keys stay (they grow from the same seeds).
+#[wasm_bindgen(js_name = pqStrengthen)]
+pub fn pq_strengthen(seeds: &[u8]) -> JsResult<Option<Object>> {
+    let mut secret = pq_secret(seeds)?;
+    Ok(match secret.strengthen().map_err(js_err)? {
+        true => Some(pq_keys(&secret)),
+        false => None,
+    })
+}
+
+/// The earlier post-quantum public keys (ML-KEM-768, ML-DSA-65) of these
+/// seeds: what goes into the ID that versions 0.1.11 to 0.1.18 read.
+#[wasm_bindgen(js_name = pqEarlierPublic)]
+pub fn pq_earlier_public(seeds: &[u8]) -> JsResult<Vec<u8>> {
+    Ok(pq_secret(seeds)?.earlier_public().to_bytes())
+}
+
+/// The post-quantum signatures over the message returned by
+/// [`SendJob::seal`]: ML-DSA-65, and with the strongest keys ML-DSA-87 and
+/// SLH-DSA as well (the latter takes about a second or more here).
 #[wasm_bindgen(js_name = pqSign)]
 pub fn pq_sign(seeds: &[u8], message: &[u8]) -> JsResult<Vec<u8>> {
     Ok(pq_secret(seeds)?.sign(message))
@@ -520,10 +558,20 @@ impl Identity {
         to_js(&device_info(&self.inner.public()))
     }
 
-    /// Gives an identity from before post-quantum keys those keys (the
-    /// others stay). False: it had them.
+    /// Gives an identity from before post-quantum keys, or with the earlier
+    /// ones, the strongest (the others stay). False: it had them.
     pub fn upgrade(&mut self) -> JsResult<bool> {
         self.inner.upgrade().map_err(js_err)
+    }
+
+    /// `{ name, fingerprint, id, … }` of this device as versions 0.1.11 to
+    /// 0.1.18 know it (the earlier post-quantum keys); undefined without them.
+    #[wasm_bindgen(js_name = earlierInfo)]
+    pub fn earlier_info(&self) -> JsResult<JsValue> {
+        match self.inner.earlier_public() {
+            Some(p) => to_js(&device_info(&p)),
+            None => Ok(JsValue::UNDEFINED),
+        }
     }
 
     /// `{ x25519Secret, x25519Public, ed25519Seed, ed25519Public }` as byte
@@ -570,7 +618,7 @@ impl Identity {
 enum Keys {
     None,
     Legacy(Box<DeviceIdentity>),
-    Shared(SharedSecrets),
+    Shared(Box<SharedSecrets>),
 }
 
 impl Keys {
@@ -578,7 +626,7 @@ impl Keys {
         match self {
             Keys::None => None,
             Keys::Legacy(id) => Some(id.as_age()),
-            Keys::Shared(s) => Some(s),
+            Keys::Shared(s) => Some(&**s),
         }
     }
 }
@@ -652,9 +700,13 @@ struct SendInfo {
     body_len: f64,
     summary: String,
     encrypted: bool,
-    /// Of an encrypted transfer: "pq" (every receiver has post-quantum
-    /// keys) or "older" (at least one is known by its older keys only).
+    /// Of an encrypted transfer: "fs" (one-time keys of every receiver),
+    /// "pq" (every receiver has post-quantum keys) or "older" (at least one
+    /// is known by its older keys only).
     protection: Option<&'static str>,
+    /// Some receiver is known by its earlier post-quantum keys (ML-KEM-768),
+    /// or showed a one-time key of that size.
+    earlier: bool,
 }
 
 /// Packs a transfer. Usage: configure recipients, add entries (file contents
@@ -829,7 +881,7 @@ impl SendJob {
         if let (Some(sig), Some(pk)) = (signature, signer) {
             if pq_signature
                 .as_ref()
-                .is_some_and(|s| s.len() != pq::SIGNATURE)
+                .is_some_and(|s| s.len() != pq::SIGNATURE && s.len() != pq::SIGNATURES_STRONG)
             {
                 return Err(js_err("bad post-quantum signature"));
             }
@@ -856,6 +908,7 @@ impl SendJob {
             summary: summary(&manifest),
             encrypted: flags != 0,
             protection: (flags != 0).then(|| crypto::Protection::of(&self.recipients).word()),
+            earlier: flags != 0 && crypto::Protection::earlier(&self.recipients),
         });
         Ok(Uint8Array::from(&meta[..]))
     }
@@ -1586,9 +1639,14 @@ struct Info {
     /// A trusted sender is known here with its post-quantum keys (and so
     /// signed with both schemes); false: with its older keys only.
     sender_pq: bool,
-    /// Of an encrypted transfer whose file list is open: "pq" or "older"
-    /// (see `SendInfo`).
+    /// Those are its strongest keys (ML-DSA-87 and SLH-DSA signed as well);
+    /// false: its earlier ones (ML-DSA-65 alone), or none.
+    sender_strongest: bool,
+    /// Of an encrypted transfer whose file list is open: "fs", "pq" or
+    /// "older" (see `SendInfo`).
     protection: Option<&'static str>,
+    /// Its post-quantum part takes the earlier keys (ML-KEM-768).
+    protection_earlier: bool,
     entries: Vec<EntryInfo>,
     frames: f64,
     useful: f64,
@@ -1612,8 +1670,9 @@ pub struct Receive {
     trusted: Vec<DevicePublic>,
     manifest: Option<Manifest>,
     signer: Option<[u8; 32]>,
-    /// What protects the transfer, if it is encrypted (known with the file list).
-    protection: Option<crypto::Protection>,
+    /// What protects the transfer, if it is encrypted (known with the file
+    /// list), and whether with the earlier post-quantum keys.
+    protection: Option<(crypto::Protection, bool)>,
     completed: Vec<(u32, Vec<u8>)>,
     /// Session whose sender asked for feedback codes.
     feedback_for: Option<u32>,
@@ -1665,12 +1724,12 @@ impl Receive {
         x25519_public: &[u8],
         pq_seeds: Option<Vec<u8>>,
     ) -> JsResult<()> {
-        self.keys = Keys::Shared(SharedSecrets {
+        self.keys = Keys::Shared(Box::new(SharedSecrets {
             our_public: key32(x25519_public, "X25519 key")?,
             secrets: Vec::new(),
             pq: pq_seeds.as_deref().map(pq_secret).transpose()?,
             once: Vec::new(),
-        });
+        }));
         Ok(())
     }
 
@@ -1850,7 +1909,9 @@ impl Receive {
         self.manifest = Some(m);
         self.signer = opened.signer;
         self.protection = match encrypted {
-            true => crypto::protection(meta).ok(),
+            true => crypto::protection(meta)
+                .ok()
+                .map(|p| (p, crypto::earlier_keys(meta))),
             false => None,
         };
         Ok(None)
@@ -1895,13 +1956,13 @@ impl Receive {
     pub fn info(&self) -> JsResult<JsValue> {
         let p = self.rx.params();
         let m = self.manifest.as_ref();
-        let (sender_status, sender, sender_pq) = match (m, self.signer) {
-            (None, _) => (None, None, false),
-            (Some(_), None) => (Some("unsigned"), None, false),
+        let (sender_status, sender, sender_level) = match (m, self.signer) {
+            (None, _) => (None, None, None),
+            (Some(_), None) => (Some("unsigned"), None, None),
             (Some(_), Some(key)) => {
                 match self.trusted.iter().find(|t| t.verifying.to_bytes() == key) {
-                    Some(t) => (Some("trusted"), Some(t.name.clone()), t.pq.is_some()),
-                    None => (Some("unverified"), Some(crypto::key_id(&key)), false),
+                    Some(t) => (Some("trusted"), Some(t.name.clone()), t.level()),
+                    None => (Some("unverified"), Some(crypto::key_id(&key)), None),
                 }
             }
         };
@@ -1928,8 +1989,10 @@ impl Receive {
             sender_name: m.and_then(|m| m.sender_name.clone()),
             sender_status,
             sender,
-            sender_pq,
-            protection: m.and(self.protection).map(|p| p.word()),
+            sender_pq: sender_level.is_some(),
+            sender_strongest: sender_level == Some(Level::Strongest),
+            protection: m.and(self.protection).map(|p| p.0.word()),
+            protection_earlier: m.and(self.protection).is_some_and(|p| p.1),
             entries: m
                 .map(|m| {
                     m.entries

@@ -25,6 +25,9 @@ getrandom = { version = "0.2", optional = true }
 # ml-kem at the version and with the feature age uses, so that one copy is built.
 ml-dsa = { version = "0.1.1", default-features = false, optional = true }
 ml-kem = { version = "0.2.3", default-features = false, features = ["deterministic"], optional = true }
+# The third signature, which rests on a hash function alone (SHA-2): neither
+# on lattices nor on curves (PROTOCOL §9.1, docs/POST-QUANTUM.md).
+slh-dsa = { version = "0.2.0", default-features = false, optional = true }
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "std"], optional = true }
 qrcode = { version = "0.14.1", default-features = false }
 rqrr = { version = "0.11.0", default-features = false }
@@ -56,6 +59,7 @@ crypto = [
     "dep:ml-dsa",
     "dep:ml-kem",
     "dep:sha3",
+    "dep:slh-dsa",
     "dep:x25519-dalek",
 ]
 # Codes that offer another way to connect (`link`, `linkcert`).

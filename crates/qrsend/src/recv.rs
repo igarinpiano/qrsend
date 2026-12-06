@@ -16,6 +16,7 @@ use qrsend_core::frame::{FLAG_ENCRYPTED, Frame};
 use qrsend_core::link::{self, TcpOffer};
 use qrsend_core::manifest::{Manifest, session_hex};
 use qrsend_core::payload::segment_hash;
+use qrsend_core::pq::Level;
 use qrsend_core::receiver::{Event, Receiver, SessionParams};
 use qrsend_core::resume::ResumeCode;
 
@@ -121,11 +122,12 @@ pub struct RecvArgs {
 /// Who sent a transfer, as far as signatures can tell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SenderInfo {
-    /// A trusted device; `pq`: known with its post-quantum keys, so that
-    /// the signature holds against a quantum computer as well.
+    /// A trusted device; `level`: which post-quantum keys it is known
+    /// with, if any (with them, the signature holds against a quantum
+    /// computer as well).
     Trusted {
         name: String,
-        pq: bool,
+        level: Option<Level>,
     },
     Unverified(String),
     Unsigned,
@@ -137,12 +139,13 @@ impl SenderInfo {
             .map(|c| format!(" claims to be {c:?}"))
             .unwrap_or_default();
         match self {
-            SenderInfo::Trusted { name, pq } => format!(
+            SenderInfo::Trusted { name, level } => format!(
                 "{} ✓ ({})",
                 util::printable(name),
-                match pq {
-                    true => "post-quantum signature",
-                    false => "older signature only",
+                match level {
+                    Some(Level::Strongest) => "post-quantum signature",
+                    Some(Level::Earlier) => "post-quantum signature, the earlier keys",
+                    None => "older signature only",
                 }
             ),
             SenderInfo::Unverified(key) => format!("unverified sender (key {key}){claimed}"),
@@ -169,8 +172,9 @@ pub fn open_meta(
             )
         }
         Err(OpenMetaError::NotForUs) => bail!(
-            "this transfer is encrypted for another device, or for this one's older ID while \
-             --secure takes only what post-quantum keys protect (remove it with `qrsend inbox rm {}`)",
+            "this transfer is encrypted for another device, or for an older ID of this one while \
+             --secure takes only what its strongest keys protect (remove it with `qrsend inbox rm \
+             {}`)",
             session_hex(p.session_id)
         ),
         r => r?,
@@ -185,7 +189,7 @@ pub fn open_meta(
                 crypto::Signed::Downgraded => return Err(OpenMetaError::Downgraded.into()),
                 _ => SenderInfo::Trusted {
                     name: device.name.clone(),
-                    pq: device.pq.is_some(),
+                    level: device.level(),
                 },
             },
             None => SenderInfo::Unverified(crypto::key_id(&key)),
@@ -200,7 +204,7 @@ pub fn open_meta(
 fn refused_as_insecure(
     p: &SessionParams,
     sender: Option<&SenderInfo>,
-    protection: Option<crypto::Protection>,
+    protection: Option<Protected>,
 ) -> Option<&'static str> {
     if p.flags & FLAG_ENCRYPTED == 0 {
         return Some("it is not encrypted");
@@ -208,20 +212,49 @@ fn refused_as_insecure(
     let by_sender = match sender {
         Some(SenderInfo::Unsigned) => Some("it is not signed"),
         Some(SenderInfo::Unverified(_)) => Some("its sender is not a trusted device"),
-        Some(SenderInfo::Trusted { pq: false, .. }) => Some(
+        Some(SenderInfo::Trusted { level: None, .. }) => Some(
             "its sender is trusted with keys from before post-quantum ones only (have it show \
              its ID again, and add that)",
         ),
-        Some(SenderInfo::Trusted { pq: true, .. }) | None => None,
+        Some(SenderInfo::Trusted {
+            level: Some(Level::Earlier),
+            ..
+        }) => Some(
+            "its sender is trusted with its earlier post-quantum keys only (have it show its ID \
+             again, and add that)",
+        ),
+        Some(SenderInfo::Trusted {
+            level: Some(Level::Strongest),
+            ..
+        })
+        | None => None,
     };
     if by_sender.is_some() {
         return by_sender;
     }
     // (Known with the file list, as the sender is.)
-    if sender.is_some() && protection != Some(crypto::Protection::ForwardSecret) {
-        return Some(
-            "it was not encrypted to the one-time key this device showed (no forward secrecy)",
-        );
+    if sender.is_some() {
+        match protection {
+            Some(Protected {
+                how: crypto::Protection::ForwardSecret,
+                earlier: false,
+            }) => {}
+            Some(Protected {
+                how: crypto::Protection::ForwardSecret,
+                earlier: true,
+            }) => {
+                return Some(
+                    "it was encrypted to this device's earlier post-quantum keys, not its \
+                     strongest",
+                );
+            }
+            _ => {
+                return Some(
+                    "it was not encrypted to the one-time key this device showed (no forward \
+                     secrecy)",
+                );
+            }
+        }
     }
     None
 }
@@ -244,7 +277,7 @@ impl Session {
     pub fn open_as(store: Store, strict: bool) -> Result<Session> {
         let mut me = identity::load()?;
         if let (true, Some(me)) = (strict, &mut me) {
-            me.require_pq();
+            me.require_strongest();
         }
         // The one-time keys shown and not yet done with: what was encrypted
         // to one of them opens with it.
@@ -380,13 +413,26 @@ pub fn summary(m: &Manifest) -> String {
     }
 }
 
+/// What protects an encrypted transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Protected {
+    pub how: crypto::Protection,
+    /// With the earlier post-quantum keys of a receiver (ML-KEM-768), for
+    /// at least one of its receivers.
+    pub earlier: bool,
+}
+
 /// What protects the transfer a store holds, if it is encrypted and its
 /// file list is here.
-pub fn protection(store: &Store) -> Option<crypto::Protection> {
+pub fn protection(store: &Store) -> Option<Protected> {
     if store.params().flags & FLAG_ENCRYPTED == 0 || !store.has_meta() {
         return None;
     }
-    crypto::protection(&store.meta_bytes().ok()?).ok()
+    let meta = store.meta_bytes().ok()?;
+    Some(Protected {
+        how: crypto::protection(&meta).ok()?,
+        earlier: crypto::earlier_keys(&meta),
+    })
 }
 
 pub fn print_manifest_header(
@@ -394,7 +440,7 @@ pub fn print_manifest_header(
     m: &Manifest,
     p: &SessionParams,
     sender: &SenderInfo,
-    protection: Option<crypto::Protection>,
+    protection: Option<Protected>,
 ) {
     say(
         pb,
@@ -406,8 +452,8 @@ pub fn print_manifest_header(
     );
     // Which keys are at work is said every time: the older ones alone are a
     // state to get out of, and nobody gets out of what they do not see.
-    if let SenderInfo::Trusted { name, pq: false } = sender {
-        say(
+    match sender {
+        SenderInfo::Trusted { name, level: None } => say(
             pb,
             format!(
                 "WARNING: {} is trusted here with its older keys only, so its signature is checked \
@@ -415,28 +461,57 @@ pub fn print_manifest_header(
                  ID again and add that: qrsend devices add <ID>",
                 util::printable(name)
             ),
-        );
+        ),
+        SenderInfo::Trusted {
+            name,
+            level: Some(Level::Earlier),
+        } => say(
+            pb,
+            format!(
+                "Note: {} is trusted here with its earlier post-quantum keys (ML-DSA-65), not its \
+                 strongest. Have it show its ID again and add that: qrsend devices add <ID>",
+                util::printable(name)
+            ),
+        ),
+        _ => {}
     }
     if p.flags & FLAG_ENCRYPTED != 0 {
+        let kem = match protection {
+            Some(Protected { earlier: true, .. }) => "X25519 + ML-KEM-768",
+            _ => "X25519 + ML-KEM-1024",
+        };
         say(
             pb,
-            match protection {
-                Some(crypto::Protection::ForwardSecret) => {
+            match protection.map(|p| p.how) {
+                Some(crypto::Protection::ForwardSecret) => format!(
                     "Encrypted for this device, with forward secrecy and post-quantum protection \
-                     (one-time key, X25519 + ML-KEM-768)."
-                }
-                Some(crypto::Protection::PostQuantum) => {
-                    "Encrypted for this device, with post-quantum protection (X25519 + ML-KEM-768). \
-                     No forward secrecy: the sender was given no one-time key (recv --one-time-key)."
-                }
+                     (one-time key, {kem})."
+                ),
+                Some(crypto::Protection::PostQuantum) => format!(
+                    "Encrypted for this device, with post-quantum protection ({kem}). No forward \
+                     secrecy: the sender was given no one-time key (recv --one-time-key)."
+                ),
                 _ => {
                     "Encrypted for this device.\nWARNING: encrypted the older way only (X25519, no \
                      protection against a quantum computer): the sender knows this device, or \
                      another receiver of this transfer, by an ID from before post-quantum keys. \
                      Show the sender this device's ID again: qrsend id"
+                        .to_string()
                 }
             },
         );
+        if let Some(Protected {
+            how: crypto::Protection::PostQuantum | crypto::Protection::ForwardSecret,
+            earlier: true,
+        }) = protection
+        {
+            say(
+                pb,
+                "Note: the sender knows this device, or another receiver of this transfer, by the \
+                 ID with its earlier post-quantum keys (ML-KEM-768), not its strongest. Show the \
+                 sender this device's ID again: qrsend id",
+            );
+        }
     }
     say(
         pb,

@@ -78,7 +78,8 @@ test("web → CLI: encrypted for a paired device and signed by the browser's key
   await page.getByRole("button", { name: "Start sending" }).click();
 
   const dir = path.join(WORK, "web-encrypted");
-  expect(await captureFrames(page, dir, 16)).toBeGreaterThan(4);
+  // (Signed with the strongest post-quantum keys: some 34 kB of signatures in the file list, about 30 codes more.)
+  expect(await captureFrames(page, dir, 100)).toBeGreaterThan(50);
   const received = cliBoth(["recv", "--images", dir], "cli");
   expect(received.stdout).toContain(message);
   expect(received.stderr).toContain("browser ✓");
@@ -157,7 +158,7 @@ test("web → CLI: forward secrecy with the receiver's one-time key", async ({ p
   await expect(page.getByText("encrypted (forward secrecy, post-quantum)")).toBeVisible();
 
   const dir = path.join(WORK, "web-forward");
-  expect(await captureFrames(page, dir, 24)).toBeGreaterThan(6);
+  expect(await captureFrames(page, dir, 100)).toBeGreaterThan(50);
   const received = cliBoth(["recv", "--images", dir], device);
   expect(received.stdout).toContain(message);
   expect(received.stderr).toContain("with forward secrecy");

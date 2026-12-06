@@ -70,10 +70,11 @@ test("CLI → web: a sender that asks for feedback is answered", async ({ playwr
   const nobody = path.join(WORK, "nobody.txt");
   fs.writeFileSync(nobody, "");
   const message = "Asked by the command line";
-  cli(["send", "--plain", "--text", message, "--density", "low", "--feedback-from", nobody, "--export-video", video, "--frames", "40", "--fps", "8"]);
+  // (Signed with the strongest post-quantum keys, which take some 30 codes more than the text itself.)
+  cli(["send", "--plain", "--text", message, "--density", "low", "--feedback-from", nobody, "--export-video", video, "--frames", "160", "--fps", "8"]);
   await withCamera({ playwright, baseURL }, video, async (page) => {
     await page.goto("./#/receive");
-    await expect(page.getByTestId("received-text")).toHaveText(message, { timeout: 40_000 });
+    await expect(page.getByTestId("received-text")).toHaveText(message, { timeout: 60_000 });
     await expect(page.getByTestId("feedback")).toHaveAttribute("data-code", /^QSF1-/);
   });
 });
@@ -218,7 +219,7 @@ test("CLI → web: older keys in use are warned of", async ({ playwright, baseUR
     await expect(page.getByTestId("sender-keys")).toHaveText("older signature only");
     await expect(page.getByTestId("older-keys-warning")).toContainText("encrypted the older way only");
     await expect(page.getByTestId("older-keys-warning")).toContainText("its signature was checked the older way only");
-    expect(ids.web).toMatch(/^qrsend-id:2:/);
+    expect(ids.web).toMatch(/^qrsend-id:3:/);
   });
 });
 
@@ -233,7 +234,7 @@ test("CLI → web: forward secrecy with the browser's one-time key", async ({ pl
     await page.goto("./#/receive");
     await page.getByTestId("one-time-show").click();
     // Three or four codes, turning; and the same as a line of text.
-    await expect(page.getByTestId("one-time-code")).toHaveAttribute("data-parts", /^[34]$/);
+    await expect(page.getByTestId("one-time-code")).toHaveAttribute("data-parts", /^[45]$/);
     const key = (await page.getByTestId("one-time-text").textContent())!;
     expect(key).toMatch(/^QSK1-/);
     const pending = () =>

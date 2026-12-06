@@ -31,6 +31,11 @@ export interface SendStarted {
    * known by its older keys only (X25519 alone, for the whole transfer).
    */
   protection?: "fs" | "pq" | "older";
+  /**
+   * Of an encrypted transfer: some receiver is known by its earlier post-quantum keys (ML-KEM-768, an ID from 0.1.11
+   * to 0.1.18), or showed a one-time key of that size.
+   */
+  earlier?: boolean;
   /** Device IDs the transfer is encrypted for (empty: for anyone). */
   recipients: string[];
   /** With a resume code: how many parts (of how many) are sent. */
@@ -97,8 +102,12 @@ export interface RecvInfo {
   sender: string | null;
   /** A trusted sender is known with its post-quantum keys, so its signature was checked with both schemes. */
   sender_pq: boolean;
+  /** Those are its strongest keys (ML-DSA-87 and SLH-DSA checked as well); false: its earlier ones (ML-DSA-65). */
+  sender_strongest?: boolean;
   /** Of an encrypted transfer whose file list is open: see `SendStarted.protection`. */
   protection: "fs" | "pq" | "older" | null;
+  /** Its post-quantum part takes the earlier keys (ML-KEM-768). */
+  protection_earlier?: boolean;
   entries: { path: string; dir: boolean; size: number }[];
   frames: number;
   useful: number;
@@ -127,7 +136,17 @@ export type RecvResult =
   | { kind: "files"; session: string; entries: OutEntry[] };
 
 /** Who sent a transfer and what protected it, as it was known when the transfer was read. */
-export type RecvFrom = Pick<RecvInfo, "sender_status" | "sender" | "sender_name" | "sender_pq" | "encrypted" | "protection">;
+export type RecvFrom = Pick<
+  RecvInfo,
+  | "sender_status"
+  | "sender"
+  | "sender_name"
+  | "sender_pq"
+  | "sender_strongest"
+  | "encrypted"
+  | "protection"
+  | "protection_earlier"
+>;
 
 export interface RecvState {
   info: RecvInfo | null;
