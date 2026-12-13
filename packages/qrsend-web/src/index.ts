@@ -252,7 +252,8 @@ async function pack(e: WasmEncoder, content: Content, options: EncodeOptions): P
 
 function byteLength(data: Item["data"]): number {
   if (data === undefined) return 0;
-  if (typeof data === "string") return data.length;
+  // (As sent: UTF-8, which is what `chunks` counts. `length` counts UTF-16 units.)
+  if (typeof data === "string") return new TextEncoder().encode(data).length;
   if (typeof Blob !== "undefined" && data instanceof Blob) return data.size;
   return (data as ArrayBuffer | ArrayBufferView).byteLength;
 }
