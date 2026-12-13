@@ -21,7 +21,6 @@ use qrsend_core::crypto::{
     OpenMetaError, SharedSecrets, Signed,
 };
 use qrsend_core::direct::{self, DirectSender, Record};
-use qrsend_core::fec;
 use qrsend_core::feedback::{self, Feedback, SenderNotice};
 use qrsend_core::frame::{self, FLAG_ENCRYPTED, Frame, META_INDEX};
 use qrsend_core::link::{self, LinkPart};
@@ -1052,9 +1051,6 @@ impl SendSession {
             qr_params(qr_version, ec)?
         };
         let symbol_size = params.symbol_size();
-        if meta_len as u64 > fec::max_segment_len(symbol_size) {
-            return Err(js_err("the file list is too large for this QR density"));
-        }
         let layout = SessionLayout {
             session_id: u32::from_str_radix(session, 16).map_err(js_err)?,
             flags,
@@ -1063,6 +1059,9 @@ impl SendSession {
             body_len: body_len as u64,
             symbol_size,
         };
+        layout
+            .check()
+            .map_err(|e| js_err(format!("{e} (this QR density)")))?;
         let config = ScheduleConfig {
             redundancy,
             ..ScheduleConfig::default()
