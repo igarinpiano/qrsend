@@ -17,7 +17,6 @@ use std::collections::BTreeMap;
 use std::io::{self, Read};
 
 use js_sys::{Function, Object, Reflect, Uint8Array};
-use qrsend_core::fec;
 use qrsend_core::frame::{FLAG_ENCRYPTED, Frame, META_INDEX};
 use qrsend_core::manifest::{
     Body, Entry, EntryType, Kind, MANIFEST_VERSION, Manifest, MetaEnvelope, content_session_id,
@@ -232,11 +231,6 @@ impl Encoder {
             .qr
             .unwrap_or_else(|| qr::auto_params(meta.len() as u32, body.len() as u64));
         let symbol_size = params.symbol_size();
-        if meta.len() as u64 > fec::max_segment_len(symbol_size) {
-            return Err(js_err(
-                "the list of files is too long for codes this small: choose a larger QR version",
-            ));
-        }
         let layout = SessionLayout {
             session_id,
             flags: 0,
@@ -245,6 +239,13 @@ impl Encoder {
             body_len: body.len() as u64,
             symbol_size,
         };
+        // (Small versions, or a high error correction level, carry too
+        // little: codes no receiver reads, or segments that do not fit.)
+        layout.check().map_err(|e| {
+            js_err(format!(
+                "{e}: choose a larger QR version or a lower error correction level"
+            ))
+        })?;
         let bytes = meta.len() as u64 + body.len() as u64;
         let config = ScheduleConfig {
             redundancy: self.redundancy,

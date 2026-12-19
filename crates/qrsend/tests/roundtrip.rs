@@ -646,6 +646,31 @@ fn compressed_video_roundtrip_through_ffmpeg() {
 }
 
 #[test]
+fn codes_too_small_for_a_segment_are_refused_before_sending() {
+    // QR version 4 with ECC Q carries 18 bytes a code: a segment of 1 MiB
+    // would take more of them than one RaptorQ block holds (56403). The
+    // sender used to panic at the first frame of that segment.
+    let env = Env::new("small-codes");
+    fs::write(env.path("data.bin"), noise(1_100_000)).unwrap();
+    let out = env.run(&[
+        "send",
+        "--plain",
+        "data.bin",
+        "--no-compress",
+        "--qr-version",
+        "4",
+        "--ecc",
+        "Q",
+        "--export-text",
+        "frames.txt",
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert!(stderr.contains("carry too little"), "{stderr}");
+}
+
+#[test]
 fn text_frames_through_a_lossy_byte_channel() {
     let env = Env::new("pipe");
     fs::write(env.path("data.bin"), noise(300_000)).unwrap();

@@ -130,6 +130,18 @@ test("paths are made safe to save", async () => {
   assert.ok(!paths.includes("a?.txt"), paths.join(", "));
 });
 
+test("reading progress counts a string's bytes as sent", async () => {
+  // "日本語" is 3 characters and 9 bytes of UTF-8.
+  const seen = [];
+  await Encoder.create([{ path: "a.txt", data: "日本語" }, { path: "b.txt", data: "ab" }], {
+    onReading: (done, total) => seen.push([done, total]),
+  });
+  assert.deepEqual(seen, [
+    [9, 11],
+    [11, 11],
+  ]);
+});
+
 test("the same content is the same transfer", async () => {
   const a = await Encoder.create([{ path: "a", data: "same", lastModified: 1 }]);
   const b = await Encoder.create([{ path: "a", data: "same", lastModified: 1 }]);
@@ -163,6 +175,9 @@ test("bad options and content are refused", async () => {
   await assert.rejects(Encoder.create("x", { qrVersion: 41 }), /1 to 40/);
   await assert.rejects(Encoder.create("x", { qrVersion: 10, errorCorrection: "Z" }));
   await assert.rejects(Encoder.create([{ path: "", data: "x" }]), /path/);
+  // Codes too small to carry a frame: no receiver would read them.
+  await assert.rejects(Encoder.create("x", { qrVersion: 1 }), /larger QR version/);
+  await assert.rejects(Encoder.create("x", { qrVersion: 3 }), /larger QR version/);
 });
 
 test("other texts and other transfers are passed over", async () => {
