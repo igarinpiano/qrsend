@@ -7,11 +7,10 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use qrsend_core::crypto::{self, DeviceIdentity, DevicePublic};
-use qrsend_core::fec;
 use qrsend_core::frame::FLAG_ENCRYPTED;
 use qrsend_core::manifest::{Body, Kind, MANIFEST_VERSION, Manifest, MetaEnvelope, session_hex};
 use qrsend_core::payload::{BodyHasher, PackOptions, Packed, Packer};
-use qrsend_core::sender::{SegmentSource, SessionLayout};
+use qrsend_core::sender::{LayoutError, SegmentSource, SessionLayout};
 use serde::{Deserialize, Serialize};
 
 use crate::collect::{Item, Source};
@@ -231,18 +230,26 @@ impl Spool {
     }
 
     pub fn layout(&self, symbol_size: usize) -> Result<SessionLayout> {
-        let max = fec::max_segment_len(symbol_size);
-        if self.info.meta_len as u64 > max {
-            bail!("the file list is too large for this QR density; use a higher --density");
-        }
-        Ok(SessionLayout {
+        let layout = SessionLayout {
             session_id: self.info.session_id,
             flags: self.info.flags,
             seg_shift: self.info.seg_shift,
             meta_len: self.info.meta_len,
             body_len: self.info.body_len,
             symbol_size,
-        })
+        };
+        match layout.check() {
+            Ok(()) => Ok(layout),
+            Err(LayoutError::MetaTooLarge) => {
+                bail!("the file list is too large for this QR density; use a higher --density")
+            }
+            Err(LayoutError::SegmentTooLarge) => bail!(
+                "codes of this QR size carry too little for segments of {} bytes; use a higher \
+                 --density (or a larger --qr-version, or a lower --ecc)",
+                1u64 << self.info.seg_shift
+            ),
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub fn source(&self) -> Result<FileSource> {
