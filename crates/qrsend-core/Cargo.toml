@@ -19,7 +19,7 @@ bech32 = { version = "0.11", optional = true }
 blake3 = "1.8.7"
 crc32fast = "1.5.2"
 ed25519-dalek = { version = "3.0.0", optional = true }
-fast_qr = { version = "0.14.0", default-features = false }
+fast_qr = { version = "0.15.0", default-features = false }
 getrandom = { version = "0.2", optional = true }
 # Post-quantum halves of the hybrid key exchange and signature (PROTOCOL §9.1).
 # ml-kem at the version and with the feature age uses, so that one copy is built.
