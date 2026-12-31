@@ -3,9 +3,12 @@
 use std::collections::VecDeque;
 use std::io;
 
-use crate::fec::{SegmentEncoder, source_symbol_count};
+use crate::fec::{SegmentEncoder, max_segment_len, source_symbol_count};
 use crate::feedback::Feedback;
-use crate::frame::{Frame, FrameHeader, META_INDEX};
+use crate::frame::{
+    Frame, FrameHeader, MAX_SEG_SHIFT, MAX_SYMBOL_SIZE, MAX_U24, META_INDEX, MIN_SEG_SHIFT,
+    MIN_SYMBOL_SIZE,
+};
 use crate::schedule::{ScheduleConfig, Scheduler};
 
 /// Random access to the bytes of each segment (0 = meta).
@@ -24,7 +27,78 @@ pub struct SessionLayout {
     pub symbol_size: usize,
 }
 
+/// Why a session cannot be sent with a layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum LayoutError {
+    /// Every receiver drops frames with symbols of this size (PROTOCOL §3).
+    #[error(
+        "codes that carry {0} bytes each are outside what QRSend frames allow ({MIN_SYMBOL_SIZE} to {MAX_SYMBOL_SIZE})"
+    )]
+    SymbolSize(usize),
+    /// Segments of `1 << seg_shift` bytes are outside what frames allow.
+    #[error(
+        "segments of 2^{0} bytes are outside what QRSend frames allow (2^{MIN_SEG_SHIFT} to 2^{MAX_SEG_SHIFT})"
+    )]
+    SegShift(u8),
+    /// More segments than a frame can number.
+    #[error("the transfer takes more segments than QRSend frames can number")]
+    TooManySegments,
+    /// No meta segment: there is always one (the file list).
+    #[error("a transfer without a file list")]
+    NoMeta,
+    /// The meta segment takes more source symbols than one block holds.
+    #[error("the file list is too large for codes this small")]
+    MetaTooLarge,
+    /// A body segment takes more source symbols than one block holds.
+    #[error("the segments are too large for codes this small")]
+    SegmentTooLarge,
+}
+
 impl SessionLayout {
+    /// Checks that every frame sent with this layout is one a receiver takes
+    /// (PROTOCOL §3, §3.1): a symbol size and a segment size that frames
+    /// allow, a segment count that they can number, a meta segment, and no
+    /// segment (meta or body) of more source symbols than one RaptorQ block
+    /// holds. `only` is the body segments that are sent, as for
+    /// [`Sender::new`] (resume): the others are not looked at. A layout that
+    /// fails would make codes that no receiver reads, or stop the sender when
+    /// it comes to the first segment that does not fit.
+    pub fn check(&self, only: Option<&[u32]>) -> Result<(), LayoutError> {
+        if !(MIN_SYMBOL_SIZE..=MAX_SYMBOL_SIZE).contains(&self.symbol_size) {
+            return Err(LayoutError::SymbolSize(self.symbol_size));
+        }
+        if !(MIN_SEG_SHIFT..=MAX_SEG_SHIFT).contains(&self.seg_shift) {
+            return Err(LayoutError::SegShift(self.seg_shift));
+        }
+        let seg_count = self.body_len.div_ceil(1u64 << self.seg_shift);
+        if seg_count > MAX_U24 as u64 {
+            return Err(LayoutError::TooManySegments);
+        }
+        if self.meta_len == 0 {
+            return Err(LayoutError::NoMeta);
+        }
+        let max = max_segment_len(self.symbol_size);
+        if self.meta_len as u64 > max {
+            return Err(LayoutError::MetaTooLarge);
+        }
+        // The longest body segment sent. (All but the last are full, so with
+        // every segment sent that is the first.)
+        let longest = match only {
+            None if seg_count > 0 => self.seg_len(1),
+            None => 0,
+            Some(only) => only
+                .iter()
+                .filter(|&&i| (1..=seg_count).contains(&(i as u64)))
+                .map(|&i| self.seg_len(i))
+                .max()
+                .unwrap_or(0),
+        };
+        if longest as u64 > max {
+            return Err(LayoutError::SegmentTooLarge);
+        }
+        Ok(())
+    }
+
     pub fn seg_count(&self) -> u32 {
         self.body_len.div_ceil(1u64 << self.seg_shift) as u32
     }
@@ -225,5 +299,106 @@ impl SegmentSource for MemorySource {
             .get(start..end)
             .map(<[u8]>::to_vec)
             .ok_or_else(|| io::Error::other("segment out of range"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout(symbol_size: usize, meta_len: u32, body_len: u64) -> SessionLayout {
+        SessionLayout {
+            session_id: 1,
+            flags: 0,
+            seg_shift: 20,
+            meta_len,
+            body_len,
+            symbol_size,
+        }
+    }
+
+    #[test]
+    fn a_layout_is_checked_against_what_receivers_take() {
+        // A usual transfer: 1 MiB segments in codes of 1 kB.
+        assert_eq!(layout(1024, 300, 5 << 20).check(None), Ok(()));
+        // Codes too small for a frame (QR version 3 with ECC M carries 14
+        // bytes): every receiver drops them.
+        assert_eq!(
+            layout(14, 300, 1000).check(None),
+            Err(LayoutError::SymbolSize(14))
+        );
+        assert_eq!(
+            layout(0, 300, 1000).check(None),
+            Err(LayoutError::SymbolSize(0))
+        );
+        // 16 bytes a code is a frame, but a 1 MiB segment is 65536 of them,
+        // more than one block holds: the sender used to panic there.
+        assert_eq!(layout(16, 300, 1000).check(None), Ok(()));
+        assert_eq!(
+            layout(16, 300, 1 << 20).check(None),
+            Err(LayoutError::SegmentTooLarge)
+        );
+        // 18 bytes a code (QR version 4 with ECC Q): a body of exactly what
+        // one block holds goes, a byte more does not (as the only segment,
+        // and as the first of several). 19 bytes hold a full segment.
+        let max = max_segment_len(18);
+        assert_eq!(layout(18, 300, max).check(None), Ok(()));
+        assert_eq!(
+            layout(18, 300, max + 1).check(None),
+            Err(LayoutError::SegmentTooLarge)
+        );
+        assert_eq!(
+            layout(18, 300, 3 << 20).check(None),
+            Err(LayoutError::SegmentTooLarge)
+        );
+        assert_eq!(layout(19, 300, 3 << 20).check(None), Ok(()));
+        assert_eq!(
+            layout(16, max_segment_len(16) as u32 + 1, 0).check(None),
+            Err(LayoutError::MetaTooLarge)
+        );
+        // An empty body has no segment at all.
+        assert_eq!(layout(16, 300, 0).check(None), Ok(()));
+    }
+
+    #[test]
+    fn a_resume_is_checked_by_the_segments_it_sends() {
+        // 1.1 MB in 1 MiB segments with codes of 18 bytes: the first segment
+        // does not fit one block, but the second (about 51 kB) does, and a
+        // resume that sends only that one goes.
+        let l = layout(18, 300, 1_100_000);
+        assert_eq!(l.check(None), Err(LayoutError::SegmentTooLarge));
+        assert_eq!(l.check(Some(&[2])), Ok(()));
+        assert_eq!(l.check(Some(&[1, 2])), Err(LayoutError::SegmentTooLarge));
+        // Only the meta segment, and segments that are not there (the
+        // sender leaves them out too).
+        assert_eq!(l.check(Some(&[])), Ok(()));
+        assert_eq!(l.check(Some(&[0, 3, 99])), Ok(()));
+        // The file list is sent with every resume.
+        let l = layout(16, max_segment_len(16) as u32 + 1, 1_100_000);
+        assert_eq!(l.check(Some(&[2])), Err(LayoutError::MetaTooLarge));
+    }
+
+    #[test]
+    fn a_layout_is_one_that_frames_can_carry() {
+        let shifted = |seg_shift| SessionLayout {
+            seg_shift,
+            ..layout(1024, 300, 5 << 20)
+        };
+        assert_eq!(shifted(11).check(None), Err(LayoutError::SegShift(11)));
+        assert_eq!(shifted(31).check(None), Err(LayoutError::SegShift(31)));
+        assert_eq!(shifted(64).check(None), Err(LayoutError::SegShift(64)));
+        assert_eq!(shifted(12).check(None), Ok(()));
+        // 2^24 segments of 4 kB: one more than a frame numbers.
+        let many = SessionLayout {
+            seg_shift: 12,
+            ..layout(1024, 300, (MAX_U24 as u64 + 1) << 12)
+        };
+        assert_eq!(many.check(None), Err(LayoutError::TooManySegments));
+        let most = SessionLayout {
+            seg_shift: 12,
+            ..layout(1024, 300, (MAX_U24 as u64) << 12)
+        };
+        assert_eq!(most.check(None), Ok(()));
+        assert_eq!(layout(1024, 0, 1000).check(None), Err(LayoutError::NoMeta));
     }
 }

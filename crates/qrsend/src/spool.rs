@@ -7,11 +7,10 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use qrsend_core::crypto::{self, DeviceIdentity, DevicePublic};
-use qrsend_core::fec;
 use qrsend_core::frame::FLAG_ENCRYPTED;
 use qrsend_core::manifest::{Body, Kind, MANIFEST_VERSION, Manifest, MetaEnvelope, session_hex};
 use qrsend_core::payload::{BodyHasher, PackOptions, Packed, Packer};
-use qrsend_core::sender::{SegmentSource, SessionLayout};
+use qrsend_core::sender::{LayoutError, SegmentSource, SessionLayout};
 use serde::{Deserialize, Serialize};
 
 use crate::collect::{Item, Source};
@@ -230,19 +229,33 @@ impl Spool {
         out
     }
 
-    pub fn layout(&self, symbol_size: usize) -> Result<SessionLayout> {
-        let max = fec::max_segment_len(symbol_size);
-        if self.info.meta_len as u64 > max {
-            bail!("the file list is too large for this QR density; use a higher --density");
-        }
-        Ok(SessionLayout {
+    /// The layout of this transfer in codes of `symbol_size` bytes, checked
+    /// for the body segments that are sent (`only`, as for a resume).
+    pub fn layout(&self, symbol_size: usize, only: Option<&[u32]>) -> Result<SessionLayout> {
+        let layout = SessionLayout {
             session_id: self.info.session_id,
             flags: self.info.flags,
             seg_shift: self.info.seg_shift,
             meta_len: self.info.meta_len,
             body_len: self.info.body_len,
             symbol_size,
-        })
+        };
+        // (--qr-version and --ecc win over --density, so only they help when
+        // they were given; with neither, a higher --density does.)
+        const LARGER: &str = "use a larger --qr-version or a lower --ecc (they take precedence over \
+                              --density), or a higher --density";
+        match layout.check(only) {
+            Ok(()) => Ok(layout),
+            Err(LayoutError::MetaTooLarge) => {
+                bail!("the file list is too large for codes of this QR size; {LARGER}")
+            }
+            Err(LayoutError::SegmentTooLarge) => bail!(
+                "codes of this QR size carry too little for segments of {} bytes; {LARGER}, or \
+                 pack with a smaller --seg-shift",
+                1u64 << self.info.seg_shift
+            ),
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub fn source(&self) -> Result<FileSource> {
