@@ -1060,7 +1060,7 @@ impl SendSession {
             symbol_size,
         };
         layout
-            .check()
+            .check(None)
             .map_err(|e| js_err(format!("{e} (this QR density)")))?;
         let config = ScheduleConfig {
             redundancy,

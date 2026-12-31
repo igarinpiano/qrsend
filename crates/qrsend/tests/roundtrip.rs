@@ -668,6 +668,62 @@ fn codes_too_small_for_a_segment_are_refused_before_sending() {
     assert!(!out.status.success());
     assert!(!stderr.contains("panicked"), "{stderr}");
     assert!(stderr.contains("carry too little"), "{stderr}");
+    assert!(stderr.contains("--qr-version"), "{stderr}");
+    // It is packed and kept, and the error says how to send it without
+    // packing again.
+    let session = stderr
+        .split("--session ")
+        .nth(1)
+        .and_then(|rest| rest.get(..8))
+        .unwrap_or_else(|| panic!("no session in: {stderr}"))
+        .to_string();
+    env.ok(&["send", "--session", &session, "--export-text", "all.txt"]);
+
+    // A resume that sends only the second segment (about 51 kB) goes in the
+    // same small codes: only the segments that are sent have to fit.
+    let code = qrsend_core::resume::ResumeCode {
+        session_id: u32::from_str_radix(&session, 16).unwrap(),
+        segments: vec![0, 2],
+    }
+    .encode();
+    let small = ["--qr-version", "4", "--ecc", "Q", "--export-text"];
+    let mut args = vec!["send", "--resume", code.as_str()];
+    args.extend(small);
+    args.push("rest.txt");
+    env.ok(&args);
+    // With the first segment as well, it does not.
+    let code = qrsend_core::resume::ResumeCode {
+        session_id: u32::from_str_radix(&session, 16).unwrap(),
+        segments: vec![0, 1, 2],
+    }
+    .encode();
+    let mut args = vec!["send", "--resume", code.as_str()];
+    args.extend(small);
+    args.push("rest.txt");
+    assert!(!env.run(&args).status.success());
+}
+
+#[test]
+fn codes_too_small_for_a_frame_are_refused_before_packing() {
+    let env = Env::new("tiny-codes");
+    fs::write(env.path("data.bin"), noise(10_000)).unwrap();
+    let out = env.run(&[
+        "send",
+        "--plain",
+        "data.bin",
+        "--qr-version",
+        "1",
+        "--export-text",
+        "frames.txt",
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("too small for QRSend frames"), "{stderr}");
+    // Nothing was packed, so nothing is left in the cache.
+    let left: Vec<_> = fs::read_dir(env.path("me/cache/send"))
+        .map(|d| d.map(|e| e.unwrap().file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[test]

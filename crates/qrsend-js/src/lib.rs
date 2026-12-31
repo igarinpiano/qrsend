@@ -241,7 +241,7 @@ impl Encoder {
         };
         // (Small versions, or a high error correction level, carry too
         // little: codes no receiver reads, or segments that do not fit.)
-        layout.check().map_err(|e| {
+        layout.check(None).map_err(|e| {
             js_err(format!(
                 "{e}: choose a larger QR version or a lower error correction level"
             ))

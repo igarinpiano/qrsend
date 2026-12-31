@@ -85,7 +85,7 @@ field for the milliseconds, and the keyboard (space, ← and →).
 | `grid` | `1` | Codes per picture: a number, `[columns, rows]`, or `"fill"` (as many as fit). More codes send more, but each comes out smaller. |
 | `minModulePixels` | `4` | With `grid: "fill"`: the smallest module, in device pixels. |
 | `history` | `300` | Pictures kept for stepping back. |
-| `qrVersion` | chosen | QR version 1–40. Left out, small transfers get small codes and the rest version 25. |
+| `qrVersion` | chosen | QR version 1–40. Left out, small transfers get small codes and the rest version 25. The smallest that work are 3 with `"L"`, 4 with `"M"` or `"Q"`, and 5 with `"H"` (smaller ones are refused); version 4 with `"Q"` and 5 with `"H"` send about 1 MB at most. |
 | `errorCorrection` | `"M"` | With `qrVersion`: `"L"`, `"M"`, `"Q"` or `"H"`. |
 | `compress` | `true` | zstd. Turn off for data that is compressed already (photos, videos, archives). |
 | `redundancy` | `0.1` | Extra codes in each round, as a fraction of what the data takes. |

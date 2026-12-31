@@ -229,7 +229,9 @@ impl Spool {
         out
     }
 
-    pub fn layout(&self, symbol_size: usize) -> Result<SessionLayout> {
+    /// The layout of this transfer in codes of `symbol_size` bytes, checked
+    /// for the body segments that are sent (`only`, as for a resume).
+    pub fn layout(&self, symbol_size: usize, only: Option<&[u32]>) -> Result<SessionLayout> {
         let layout = SessionLayout {
             session_id: self.info.session_id,
             flags: self.info.flags,
@@ -238,14 +240,18 @@ impl Spool {
             body_len: self.info.body_len,
             symbol_size,
         };
-        match layout.check() {
+        // (--qr-version and --ecc win over --density, so only they help when
+        // they were given; with neither, a higher --density does.)
+        const LARGER: &str = "use a larger --qr-version or a lower --ecc (they take precedence over \
+                              --density), or a higher --density";
+        match layout.check(only) {
             Ok(()) => Ok(layout),
             Err(LayoutError::MetaTooLarge) => {
-                bail!("the file list is too large for this QR density; use a higher --density")
+                bail!("the file list is too large for codes of this QR size; {LARGER}")
             }
             Err(LayoutError::SegmentTooLarge) => bail!(
-                "codes of this QR size carry too little for segments of {} bytes; use a higher \
-                 --density (or a larger --qr-version, or a lower --ecc)",
+                "codes of this QR size carry too little for segments of {} bytes; {LARGER}, or \
+                 pack with a smaller --seg-shift",
                 1u64 << self.info.seg_shift
             ),
             Err(e) => Err(e.into()),

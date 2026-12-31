@@ -247,7 +247,16 @@ impl MetaEnvelope {
 }
 
 pub fn compress_manifest(manifest: &Manifest) -> Result<Vec<u8>, MetaError> {
+    compress_manifest_within(manifest, MAX_MANIFEST_JSON)
+}
+
+fn compress_manifest_within(manifest: &Manifest, max: usize) -> Result<Vec<u8>, MetaError> {
     let json = serde_json::to_vec(manifest)?;
+    // Receivers take no longer list than this (`MetaEnvelope::manifest`): a
+    // transfer with one would be sent in full and never opened.
+    if json.len() > max {
+        return Err(MetaError::TooLarge);
+    }
     Ok(crate::compress::compress(&json, 19)?)
 }
 
@@ -330,6 +339,16 @@ pub(crate) mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn a_list_longer_than_receivers_take_is_not_made() {
+        let json = serde_json::to_vec(&sample()).unwrap().len();
+        assert!(compress_manifest_within(&sample(), json).is_ok());
+        assert!(matches!(
+            compress_manifest_within(&sample(), json - 1),
+            Err(MetaError::TooLarge)
+        ));
     }
 
     #[test]

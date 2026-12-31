@@ -86,6 +86,12 @@ export interface EncodeOptions {
   /**
    * The size of the codes: QR version 1 (small, easy to read) to 40 (large,
    * holds the most). Leave out to choose from the size of the transfer.
+   *
+   * The smallest that work are 3 with error correction "L", 4 with "M" or
+   * "Q", and 5 with "H": smaller codes cannot carry a QRSend frame, and are
+   * refused. Small codes with a high level carry little: version 4 with "Q"
+   * and version 5 with "H" send about 1 MB at most (larger transfers are
+   * refused).
    */
   qrVersion?: number;
   /** Error correction level of codes of the `qrVersion` given: "L", "M" (default), "Q" or "H". */
@@ -201,7 +207,7 @@ async function pack(e: WasmEncoder, content: Content, options: EncodeOptions): P
   if (typeof Blob !== "undefined" && content instanceof Blob) {
     const file = content as Blob & { name?: string; lastModified?: number };
     items = [{ path: file.name || name, data: file, lastModified: file.lastModified }];
-  } else if (content instanceof ArrayBuffer || ArrayBuffer.isView(content)) {
+  } else if (isArrayBuffer(content) || ArrayBuffer.isView(content)) {
     items = [{ path: name, data: content }];
   } else {
     items = Array.from(content as ArrayLike<File | Item>, (x) =>
@@ -250,6 +256,11 @@ async function pack(e: WasmEncoder, content: Content, options: EncodeOptions): P
   }
 }
 
+/** An ArrayBuffer, also one made in another realm (an iframe, Node's `vm`). */
+function isArrayBuffer(x: unknown): x is ArrayBuffer {
+  return x instanceof ArrayBuffer || Object.prototype.toString.call(x) === "[object ArrayBuffer]";
+}
+
 function byteLength(data: Item["data"]): number {
   if (data === undefined) return 0;
   // (As sent: UTF-8, which is what `chunks` counts. `length` counts UTF-16 units.)
@@ -266,10 +277,11 @@ async function* chunks(data: NonNullable<Item["data"]>): AsyncGenerator<Uint8Arr
       yield new Uint8Array(await data.slice(at, at + CHUNK).arrayBuffer());
     }
   } else {
-    const bytes =
-      data instanceof ArrayBuffer
-        ? new Uint8Array(data)
-        : new Uint8Array((data as ArrayBufferView).buffer, (data as ArrayBufferView).byteOffset, (data as ArrayBufferView).byteLength);
+    // (A view, or else an ArrayBuffer: maybe of another realm, an iframe or
+    // Node's `vm`, which `instanceof ArrayBuffer` does not know.)
+    const bytes = ArrayBuffer.isView(data)
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      : new Uint8Array(data as ArrayBuffer);
     for (let at = 0; at < bytes.length; at += CHUNK) {
       yield bytes.subarray(at, at + CHUNK);
       // Let the page breathe between large pieces.

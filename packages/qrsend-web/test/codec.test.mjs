@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
 import { Decoder, Encoder, QR_CODE_TRADEMARK, init, version } from "../dist/index.js";
 
@@ -131,15 +132,27 @@ test("paths are made safe to save", async () => {
 });
 
 test("reading progress counts a string's bytes as sent", async () => {
-  // "日本語" is 3 characters and 9 bytes of UTF-8.
+  // "✓✓✓" is 3 characters and 9 bytes of UTF-8.
   const seen = [];
-  await Encoder.create([{ path: "a.txt", data: "日本語" }, { path: "b.txt", data: "ab" }], {
+  await Encoder.create([{ path: "a.txt", data: "✓✓✓" }, { path: "b.txt", data: "ab" }], {
     onReading: (done, total) => seen.push([done, total]),
   });
   assert.deepEqual(seen, [
     [9, 11],
     [11, 11],
   ]);
+});
+
+test("bytes made in another realm come through", async () => {
+  // An ArrayBuffer of an iframe, or of Node's `vm`, is no `instanceof
+  // ArrayBuffer` here: it used to make an empty file, or no file at all.
+  const other = () => vm.runInNewContext("new Uint8Array([1, 2, 3]).buffer");
+  for (const content of [other(), [{ path: "a.bin", data: other() }]]) {
+    const decoder = await decode(codes(await Encoder.create(content)));
+    const { files } = decoder.result();
+    assert.equal(files.length, 1);
+    assert.deepEqual(new Uint8Array(await files[0].data.arrayBuffer()), new Uint8Array([1, 2, 3]));
+  }
 });
 
 test("the same content is the same transfer", async () => {
@@ -178,6 +191,11 @@ test("bad options and content are refused", async () => {
   // Codes too small to carry a frame: no receiver would read them.
   await assert.rejects(Encoder.create("x", { qrVersion: 1 }), /larger QR version/);
   await assert.rejects(Encoder.create("x", { qrVersion: 3 }), /larger QR version/);
+  // A segment of more codes than one block holds: this used to panic.
+  await assert.rejects(
+    Encoder.create(noise(1_100_000), { qrVersion: 4, errorCorrection: "Q", compress: false }),
+    /segments are too large/,
+  );
 });
 
 test("other texts and other transfers are passed over", async () => {

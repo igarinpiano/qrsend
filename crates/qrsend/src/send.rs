@@ -204,6 +204,33 @@ pub struct SendArgs {
     pub seg_shift: u8,
 }
 
+/// The code size given on the command line (`--qr-version`, `--ecc`, a
+/// `--density` preset), if any: it wins over the size chosen from the
+/// transfer or the frame.
+fn chosen_params(args: &SendArgs) -> Option<QrParams> {
+    let preset = match args.density {
+        DensityArg::Preset(d) => d.params(),
+        DensityArg::Auto if args.qr_version.is_none() && args.ecc.is_none() => return None,
+        DensityArg::Auto => Density::Normal.params(),
+    };
+    Some(QrParams {
+        version: args.qr_version.unwrap_or(preset.version),
+        ec: args.ecc.unwrap_or(preset.ec),
+    })
+}
+
+fn refuse_too_small(params: QrParams) -> Result<()> {
+    if params.symbol_size() < MIN_SYMBOL_SIZE {
+        bail!(
+            "QR version {} with ECC {:?} is too small for QRSend frames; use a larger --qr-version \
+             or a lower --ecc",
+            params.version,
+            params.ec
+        );
+    }
+    Ok(())
+}
+
 fn default_display() -> DisplayKind {
     if cfg!(feature = "window") {
         DisplayKind::Window
@@ -326,6 +353,12 @@ pub fn run(args: SendArgs) -> Result<()> {
         .scale
         .map(usize::from)
         .unwrap_or(if args.dense { 2 } else { 4 });
+
+    // Codes too small for any frame are refused before packing: the packed
+    // transfer would be left in the cache for nothing.
+    if let Some(params) = chosen_params(&args) {
+        refuse_too_small(params)?;
+    }
 
     let (spool, only) = if let Some(code) = &args.resume {
         let rc = ResumeCode::decode(code)?;
@@ -510,8 +543,9 @@ pub fn run(args: SendArgs) -> Result<()> {
 
     // Explicit choices win; otherwise pick the code size from the transfer
     // (small transfers) or from the frame (dense exports).
-    let params = match (args.qr_version, args.ecc, args.density) {
-        (None, None, DensityArg::Auto) => match size {
+    let params = match chosen_params(&args) {
+        Some(params) => params,
+        None => match size {
             Some((w, h)) if grid == GridSpec::Auto => {
                 qr::best_tiling(w, h, scale)
                     .with_context(|| {
@@ -521,16 +555,6 @@ pub fn run(args: SendArgs) -> Result<()> {
             }
             _ => qr::auto_params(spool.info.meta_len, spool.info.body_len),
         },
-        (version, ec, density) => {
-            let preset = match density {
-                DensityArg::Preset(d) => d.params(),
-                DensityArg::Auto => Density::Normal.params(),
-            };
-            QrParams {
-                version: version.unwrap_or(preset.version),
-                ec: ec.unwrap_or(preset.ec),
-            }
-        }
     };
     // Text frames need not fit a QR code: larger ones cost less per byte.
     let plain_text = args.export_text.is_some()
@@ -542,15 +566,22 @@ pub fn run(args: SendArgs) -> Result<()> {
     } else {
         params.symbol_size()
     };
-    if symbol_size < MIN_SYMBOL_SIZE {
-        bail!(
-            "QR version {} with ECC {:?} is too small for QRSend frames",
-            params.version,
-            params.ec
-        );
+    if !plain_text {
+        refuse_too_small(params)?;
     }
 
-    let layout = spool.layout(symbol_size)?;
+    let layout = spool.layout(symbol_size, only.as_deref()).map_err(|e| {
+        if only.is_some() {
+            return e;
+        }
+        // It is packed by now, and kept: the same transfer goes in other
+        // codes without packing again.
+        anyhow::anyhow!(
+            "{e:#}\nIt is packed already: `qrsend send --session {}` with other code options \
+             sends it without packing again.",
+            session_hex(spool.info.session_id)
+        )
+    })?;
     let config = ScheduleConfig {
         redundancy: args.redundancy,
         ..ScheduleConfig::default()
