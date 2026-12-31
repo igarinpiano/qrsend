@@ -196,6 +196,10 @@ test("bad options and content are refused", async () => {
     Encoder.create(noise(1_100_000), { qrVersion: 4, errorCorrection: "Q", compress: false }),
     /segments are too large/,
   );
+  // Data of no kind that can be sent was sent as an empty file.
+  for (const data of [5, null, {}, [1, 2, 3]]) {
+    await assert.rejects(Encoder.create([{ path: "a", data }]), /the data of an item/, JSON.stringify(data));
+  }
 });
 
 test("other texts and other transfers are passed over", async () => {

@@ -571,7 +571,10 @@ pub fn run(args: SendArgs) -> Result<()> {
     }
 
     let layout = spool.layout(symbol_size, only.as_deref()).map_err(|e| {
-        if only.is_some() {
+        // (Not to be kept, it is gone when this ends; and segments that the
+        // largest codes do not hold either go in no other codes.)
+        let largest = Density::Max.params().symbol_size();
+        if only.is_some() || no_keep || spool.layout(largest, None).is_err() {
             return e;
         }
         // It is packed by now, and kept: the same transfer goes in other
@@ -582,6 +585,18 @@ pub fn run(args: SendArgs) -> Result<()> {
             session_hex(spool.info.session_id)
         )
     })?;
+    // A connection carries every segment, also those a resume leaves out of
+    // the codes, in symbols of its own size.
+    let wide = SessionLayout {
+        symbol_size: net::SYMBOL_SIZE,
+        ..layout
+    };
+    if lan && wide.check(None).is_err() {
+        bail!(
+            "segments of {} bytes are too large for a connection; leave --lan out",
+            1u64 << layout.seg_shift
+        );
+    }
     let config = ScheduleConfig {
         redundancy: args.redundancy,
         ..ScheduleConfig::default()
@@ -647,10 +662,6 @@ pub fn run(args: SendArgs) -> Result<()> {
             offer.port
         );
         let (events_tx, events) = crossbeam_channel::unbounded();
-        let wide = SessionLayout {
-            symbol_size: net::SYMBOL_SIZE,
-            ..layout
-        };
         let id = spool.info.session_id;
         net::serve(
             listener,

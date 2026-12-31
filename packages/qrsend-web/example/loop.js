@@ -16,11 +16,20 @@ for (let i = 0; i < size; i++) {
   bytes[i] = x & 0xff;
 }
 
+// With `frame=1` the content is made in another frame, whose buffers and files
+// are not of this page's classes.
+let maker = window;
+if (params.get("frame") === "1") {
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  maker = frame.contentWindow;
+}
+
 const canvas = document.getElementById("codes");
 const player = new QrPlayer(canvas, { interval: Number(params.get("interval") ?? 66), grid, minModulePixels: 3 });
 await player.play([
-  { path: "folder/data.bin", data: bytes },
-  { path: "hello.txt", data: "hello" },
+  { path: "folder/data.bin", data: new maker.Uint8Array(bytes).buffer },
+  maker === window ? { path: "hello.txt", data: "hello" } : new maker.File(["hello"], "hello.txt"),
 ]);
 
 const scanner = new QrScanner(document.getElementById("camera"), {

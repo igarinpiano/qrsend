@@ -678,6 +678,27 @@ fn codes_too_small_for_a_segment_are_refused_before_sending() {
         .unwrap_or_else(|| panic!("no session in: {stderr}"))
         .to_string();
     env.ok(&["send", "--session", &session, "--export-text", "all.txt"]);
+    // Not to be kept, it is gone, and the error does not say otherwise.
+    let kept = || fs::read_dir(env.path("me/cache/send")).unwrap().count();
+    let before = kept();
+    let out = env.run(&[
+        "send",
+        "--plain",
+        "data.bin",
+        "--no-compress",
+        "--no-keep",
+        "--qr-version",
+        "4",
+        "--ecc",
+        "Q",
+        "--export-text",
+        "frames.txt",
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("carry too little"), "{stderr}");
+    assert!(!stderr.contains("--session"), "{stderr}");
+    assert_eq!(kept(), before);
 
     // A resume that sends only the second segment (about 51 kB) goes in the
     // same small codes: only the segments that are sent have to fit.

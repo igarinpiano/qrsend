@@ -33,6 +33,11 @@ test("several codes in one picture", async ({ page }) => {
   expect(r).toMatchObject({ same: true });
 });
 
+test("files and bytes made in an iframe", async ({ page }) => {
+  const r = await loop(page, "size=20000&frame=1");
+  expect(r).toMatchObject({ paths: ["folder/data.bin", "hello.txt"], same: true, hello: "hello" });
+});
+
 const cli = process.env.QRSEND_BIN ?? path.join(root, "target/debug", process.platform === "win32" ? "qrsend.exe" : "qrsend");
 
 test("the camera reads what the CLI shows", async () => {

@@ -194,7 +194,7 @@ export class Encoder {
 }
 
 function isItem(x: File | Item): x is Item {
-  return typeof (x as Item).path === "string" && !(typeof Blob !== "undefined" && x instanceof Blob);
+  return typeof (x as Item).path === "string" && !isBlob(x);
 }
 
 async function pack(e: WasmEncoder, content: Content, options: EncodeOptions): Promise<void> {
@@ -204,7 +204,7 @@ async function pack(e: WasmEncoder, content: Content, options: EncodeOptions): P
   }
   const name = options.name ?? "data";
   let items: Item[];
-  if (typeof Blob !== "undefined" && content instanceof Blob) {
+  if (isBlob(content)) {
     const file = content as Blob & { name?: string; lastModified?: number };
     items = [{ path: file.name || name, data: file, lastModified: file.lastModified }];
   } else if (isArrayBuffer(content) || ArrayBuffer.isView(content)) {
@@ -261,18 +261,25 @@ function isArrayBuffer(x: unknown): x is ArrayBuffer {
   return x instanceof ArrayBuffer || Object.prototype.toString.call(x) === "[object ArrayBuffer]";
 }
 
+/** A Blob or a File, also one of another realm (a file picked in an iframe). */
+function isBlob(x: unknown): x is Blob {
+  return (typeof Blob !== "undefined" && x instanceof Blob) || /^\[object (Blob|File)\]$/.test(Object.prototype.toString.call(x));
+}
+
 function byteLength(data: Item["data"]): number {
   if (data === undefined) return 0;
   // (As sent: UTF-8, which is what `chunks` counts. `length` counts UTF-16 units.)
   if (typeof data === "string") return new TextEncoder().encode(data).length;
-  if (typeof Blob !== "undefined" && data instanceof Blob) return data.size;
-  return (data as ArrayBuffer | ArrayBufferView).byteLength;
+  if (isBlob(data)) return data.size;
+  if (isArrayBuffer(data) || ArrayBuffer.isView(data)) return data.byteLength;
+  // (Without types, anything can come here; it was sent as an empty file.)
+  throw new TypeError("the data of an item must be a Blob, an ArrayBuffer, a typed array or a string");
 }
 
 async function* chunks(data: NonNullable<Item["data"]>): AsyncGenerator<Uint8Array> {
   if (typeof data === "string") {
     yield new TextEncoder().encode(data);
-  } else if (typeof Blob !== "undefined" && data instanceof Blob) {
+  } else if (isBlob(data)) {
     for (let at = 0; at < data.size; at += CHUNK) {
       yield new Uint8Array(await data.slice(at, at + CHUNK).arrayBuffer());
     }
